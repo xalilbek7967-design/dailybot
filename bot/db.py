@@ -53,6 +53,11 @@ CREATE INDEX IF NOT EXISTS idx_plans_user_date
 
 CREATE INDEX IF NOT EXISTS idx_plans_reminders
     ON daily_plans (reminded, remind_at);
+
+CREATE TABLE IF NOT EXISTS bot_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 # PostgreSQL schema (Supabase). Telegram user IDs exceed 32 bits, so BIGINT is required.
@@ -98,9 +103,14 @@ CREATE INDEX IF NOT EXISTS idx_plans_user_date
 
 CREATE INDEX IF NOT EXISTS idx_plans_reminders
     ON {s}.daily_plans (reminded, remind_at);
+
+CREATE TABLE IF NOT EXISTS {s}.bot_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
-_TABLE_RE = re.compile(r"\b(users|transactions|daily_plans)\b")
+_TABLE_RE = re.compile(r"\b(users|transactions|daily_plans|bot_settings)\b")
 
 
 @dataclass(frozen=True)
@@ -274,8 +284,9 @@ class Database:
         full_name: str,
         username: str,
         created_at: str,
-    ) -> None:
-        """Insert or update user metadata."""
+    ) -> bool:
+        """Insert or update user metadata. Returns True if the user is new."""
+        existed = await self._b.fetchone("SELECT 1 FROM users WHERE user_id = ?", (user_id,))
         await self._b.execute(
             """
             INSERT INTO users (user_id, full_name, username, created_at)
@@ -286,6 +297,27 @@ class Database:
             """,
             (user_id, full_name, username, created_at),
         )
+        return existed is None
+
+    async def get_setting(self, key: str) -> str | None:
+        row = await self._b.fetchone("SELECT value FROM bot_settings WHERE key = ?", (key,))
+        return str(row[0]) if row else None
+
+    async def set_setting(self, key: str, value: str) -> None:
+        await self._b.execute(
+            """
+            INSERT INTO bot_settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value),
+        )
+
+    async def get_all_users(self) -> list[tuple[int, str, str, str]]:
+        """(user_id, full_name, username, created_at), oldest first."""
+        rows = await self._b.fetchall(
+            "SELECT user_id, full_name, username, created_at FROM users ORDER BY created_at ASC"
+        )
+        return [(int(r[0]), str(r[1] or ""), str(r[2] or ""), str(r[3])) for r in rows]
 
     async def add_transaction(
         self,

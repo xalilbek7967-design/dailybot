@@ -63,6 +63,7 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm:stats")],
             [InlineKeyboardButton(text="📢 Hammaga xabar yuborish", callback_data="adm:bc")],
+            [InlineKeyboardButton(text="📋 Ro'yxatni kanalga yuborish", callback_data="adm:list")],
         ]
     )
 

@@ -91,3 +91,55 @@ async def test_support_chat_and_admin_panel(tmp_path: Path) -> None:
         assert "faqat admin" in bot.calls[-1][1]["text"]
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_new_users_are_posted_to_channel(tmp_path: Path) -> None:
+    from aiogram.types import ChatMemberAdministrator, ChatMemberLeft, ChatMemberUpdated
+
+    config = Config(bot_token="1:T", db_path=tmp_path / "c.db", timezone_name="Asia/Tashkent",
+                    tz=resolve_timezone("Asia/Tashkent"), openai_api_key=None, admin_ids=frozenset({ADMIN.id}))
+    db = Database(config.db_path)
+    await db.init()
+    dp = Dispatcher()
+    dp["db"], dp["config"] = db, config
+    mw = RegisterUserMiddleware()
+    dp.message.outer_middleware(mw)
+    dp.include_router(setup_routers())
+    bot = _fake_bot()
+    channel = Chat(id=-1001234567890, type="channel", title="Bot userlari")
+    me = User(id=1, is_bot=True, first_name="Bot")
+
+    def added_by(who: User, n: int) -> Update:
+        return Update(update_id=n, my_chat_member=ChatMemberUpdated(
+            chat=channel, from_user=who, date=datetime(2026, 12, 21, 10, 0),
+            old_chat_member=ChatMemberLeft(user=me),
+            # Fill every required permission flag: the list changes between Bot API versions
+            new_chat_member=ChatMemberAdministrator(
+                user=me,
+                **{name: name == "can_post_messages"
+                   for name, f in ChatMemberAdministrator.model_fields.items()
+                   if f.is_required() and name.startswith(("can_", "is_"))},
+            ),
+        ))
+
+    try:
+        # A stranger adding the bot to their channel must NOT redirect our user data
+        await dp.feed_update(bot, added_by(USER, 1))
+        assert await db.get_setting("log_channel_id") is None
+
+        await dp.feed_update(bot, added_by(ADMIN, 2))
+        assert await db.get_setting("log_channel_id") == str(channel.id)
+
+        bot.calls.clear()
+        await dp.feed_update(bot, _text(3, USER, "/start"))
+        posts = [c for c in bot.calls if c[0] == "send_message" and c[1][0][0] == channel.id]
+        assert len(posts) == 1
+        text = posts[0][1][0][1]
+        assert "Yangi foydalanuvchi #1" in text and "@jasur_uz" in text and "<code>900</code>" in text
+
+        # Same user again -> no second post
+        await dp.feed_update(bot, _text(4, USER, "salom"))
+        assert len([c for c in bot.calls if c[0] == "send_message" and c[1][0][0] == channel.id]) == 1
+    finally:
+        await db.close()

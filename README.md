@@ -22,6 +22,7 @@ Kirim-chiqimlarni nazorat qilish, qoldiq balansni kuzatish, **Excel (.xlsx)** fo
 - **Admin panel:** `.env` da `ADMIN_IDS=<Telegram ID>` yozing, keyin botga `/admin` yuboring:
   - foydalanuvchilar soni (jami, bugun, 7 kunda yangi va faol);
   - **📢 Hammaga xabar yuborish** — matn, rasm, video yoki ovozli xabar, tasdiqlagandan keyin barcha userlarga boradi va hisobot keladi.
+- **Yangi userlar kanali:** admin botni o'z kanaliga **administrator** (xabar yozish huquqi bilan) qilib qo'shsa, kanal avtomatik ulanadi. Shundan keyin botga kirgan har bir yangi user kanalga ism, @username, ID, til va sana bilan yoziladi. Eski userlar ro'yxati: `/admin` → **📋 Ro'yxatni kanalga yuborish**.
 - **Operator bilan aloqa:** user **ℹ️ Yordam** → **👨‍💼 Operator bilan bog'lanish** ni bossa adminga xabar keladi. User yozganlari adminga boradi; admin **✍️ Javob yozish** tugmasi yoki oddiy Telegram «Reply» bilan javob beradi.
 
 ## Ishga tushirish tartibi (kompyuterda)

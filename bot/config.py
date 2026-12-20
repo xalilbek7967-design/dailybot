@@ -58,6 +58,9 @@ class Config:
     database_url: str | None = None
     db_schema: str = "moliya"
     admin_ids: frozenset[int] = frozenset()
+    # Channel for "new user" notifications; if empty it is taken from the database
+    # (set automatically when an admin adds the bot to a channel as administrator)
+    log_channel_id: int | None = None
 
     def is_admin(self, user_id: int | None) -> bool:
         return user_id is not None and user_id in self.admin_ids
@@ -99,4 +102,10 @@ def load_config() -> Config:
         database_url=os.getenv("DATABASE_URL", "").strip() or None,
         db_schema=os.getenv("DB_SCHEMA", "moliya").strip() or "moliya",
         admin_ids=parse_admin_ids(os.getenv("ADMIN_IDS", "")),
+        log_channel_id=_parse_chat_id(os.getenv("LOG_CHANNEL_ID", "")),
     )
+
+
+def _parse_chat_id(raw: str) -> int | None:
+    raw = raw.strip()
+    return int(raw) if raw.lstrip("-").isdigit() else None

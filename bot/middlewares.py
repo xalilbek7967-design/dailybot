@@ -8,6 +8,7 @@ from aiogram.types import TelegramObject, User
 
 from bot.config import Config
 from bot.db import Database
+from bot.user_log import announce_new_user
 from bot.utils import local_now
 
 logger = logging.getLogger(__name__)
@@ -33,14 +34,18 @@ class RegisterUserMiddleware(BaseMiddleware):
         db: Database | None = data.get("db")
         config: Config | None = data.get("config")
         if user and not user.is_bot and db and config and user.id not in self._seen:
+            joined_at = local_now(config.tz).strftime("%Y-%m-%d %H:%M:%S")
             try:
-                await db.ensure_user(
+                is_new = await db.ensure_user(
                     user_id=user.id,
                     full_name=user.full_name or "",
                     username=user.username or "",
-                    created_at=local_now(config.tz).strftime("%Y-%m-%d %H:%M:%S"),
+                    created_at=joined_at,
                 )
                 self._seen.add(user.id)
+                bot = data.get("bot")
+                if is_new and bot is not None:
+                    await announce_new_user(bot, db, config, user, joined_at)
             except Exception as exc:  # never block the user's message because of this
                 logger.warning("Foydalanuvchini saqlab bo'lmadi: %s", exc)
         return await handler(event, data)

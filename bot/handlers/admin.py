@@ -10,7 +10,13 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    ChatMemberUpdated,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from bot.config import Config
 from bot.db import Database
@@ -22,6 +28,7 @@ from bot.keyboards import (
     support_chat_keyboard,
 )
 from bot.states import AdminForm, SupportForm
+from bot.user_log import LOG_CHANNEL_KEY, format_user_list, get_log_channel
 from bot.utils import local_now
 
 logger = logging.getLogger(__name__)
@@ -58,6 +65,12 @@ def _user_reply_button() -> InlineKeyboardMarkup:
 async def _stats_text(db: Database, config: Config) -> str:
     today = local_now(config.tz).date()
     s = await db.get_user_stats(today.isoformat(), (today - timedelta(days=6)).isoformat())
+    channel = await get_log_channel(db, config)
+    channel_line = (
+        f"📡 Userlar kanali: ✅ ulangan (<code>{channel}</code>)"
+        if channel is not None
+        else "📡 Userlar kanali: ❌ ulanmagan — botni kanalga admin qilib qo'shing"
+    )
     return (
         "🛠 <b>Admin panel</b>\n\n"
         f"👥 Jami foydalanuvchilar: <b>{s['total']}</b>\n"
@@ -65,7 +78,8 @@ async def _stats_text(db: Database, config: Config) -> str:
         f"📅 Oxirgi 7 kunda qo'shilgan: <b>{s['new_week']}</b>\n"
         f"🔥 Oxirgi 7 kunda faol: <b>{s['active_week']}</b>\n\n"
         f"🧾 Jami kirim-chiqim yozuvlari: <b>{s['transactions']}</b>\n"
-        f"📝 Jami rejalar: <b>{s['plans']}</b>"
+        f"📝 Jami rejalar: <b>{s['plans']}</b>\n\n"
+        f"{channel_line}"
     )
 
 
@@ -171,6 +185,54 @@ async def cb_broadcast_go(
     if callback.message:
         await callback.message.edit_text("⏳ Xabar yuborilmoqda... Tugagach hisobot keladi.")
     await callback.answer()
+
+
+# ===================== New-user log channel =====================
+
+
+@router.my_chat_member(F.chat.type == "channel")
+async def bot_added_to_channel(event: ChatMemberUpdated, bot: Bot, db: Database, config: Config) -> None:
+    """Admin adds the bot to a channel as administrator -> it becomes the user-log channel."""
+    status = event.new_chat_member.status
+    if status not in ("administrator", "creator"):
+        return
+    if not config.is_admin(event.from_user.id):
+        logger.warning("Admin bo'lmagan %s botni %s kanaliga qo'shdi, e'tiborsiz", event.from_user.id, event.chat.id)
+        return
+    await db.set_setting(LOG_CHANNEL_KEY, str(event.chat.id))
+    title = html.escape(event.chat.title or "kanal")
+    try:
+        await bot.send_message(
+            event.chat.id,
+            "✅ <b>Kanal ulandi!</b>\nBotga yangi kirgan har bir foydalanuvchi shu yerga ma'lumotlari bilan yoziladi.",
+        )
+    except Exception as exc:
+        logger.warning("Kanalga yozib bo'lmadi: %s", exc)
+    await bot.send_message(
+        event.from_user.id,
+        f"✅ «{title}» kanali ulandi (ID: <code>{event.chat.id}</code>).\n"
+        "Yangi foydalanuvchilar endi shu kanalga yoziladi. Eski userlar ro'yxatini /admin → "
+        "«📋 Ro'yxatni kanalga yuborish» orqali yuborishingiz mumkin.",
+    )
+
+
+@router.callback_query(F.data == "adm:list")
+async def cb_admin_user_list(callback: CallbackQuery, bot: Bot, db: Database, config: Config) -> None:
+    if not config.is_admin(callback.from_user.id):
+        await callback.answer("Faqat admin uchun", show_alert=True)
+        return
+    channel_id = await get_log_channel(db, config)
+    target = channel_id if channel_id is not None else callback.from_user.id
+    try:
+        for chunk in format_user_list(await db.get_all_users()):
+            await bot.send_message(target, chunk)
+    except Exception as exc:
+        await callback.answer(f"Yuborib bo'lmadi: {exc}"[:190], show_alert=True)
+        return
+    if channel_id is None:
+        await callback.answer("Kanal ulanmagan, ro'yxat sizga yuborildi", show_alert=True)
+    else:
+        await callback.answer("Ro'yxat kanalga yuborildi ✅", show_alert=True)
 
 
 # ===================== SUPPORT (user -> operator) =====================

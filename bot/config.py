@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass
+from datetime import timedelta, timezone, tzinfo
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+INCOME_CATEGORIES: list[str] = [
+    "💼 Oylik maosh",
+    "💻 Qo'shimcha daromad",
+    "📈 Biznes / Savdo",
+    "🎁 Bonus / Sovg'a",
+    "🔄 Qarz qaytishi",
+    "➕ Boshqa kirim",
+]
+
+EXPENSE_CATEGORIES: list[str] = [
+    "🍔 Ovqat / Oziq-ovqat",
+    "🚕 Transport / Yo'lkira",
+    "🏠 Uy-joy / Kommunal",
+    "🛒 Xaridlar / Kiyim",
+    "💊 Sog'liq / Dori",
+    "📱 Aloqa / Internet",
+    "🎓 Ta'lim / Kurslar",
+    "🎉 Dam olish / Boshqa",
+]
+
+
+def resolve_timezone(tz_name: str) -> tzinfo:
+    """Resolve an IANA timezone name with a safe UTC+5 fallback for Tashkent."""
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        if tz_name == "Asia/Tashkent":
+            return timezone(timedelta(hours=5), name="Asia/Tashkent")
+        return timezone.utc
+
+
+@dataclass(frozen=True)
+class Config:
+    bot_token: str
+    db_path: Path
+    timezone_name: str
+    tz: tzinfo
+    openai_api_key: str | None
+    gemini_api_key: str | None = None
+    port: int | None = None
+    webhook_url: str | None = None
+    webhook_secret: str | None = None
+    database_url: str | None = None
+    db_schema: str = "moliya"
+
+
+def load_config() -> Config:
+    """Load configuration from environment variables."""
+    tz_name = os.getenv("TIMEZONE", "Asia/Tashkent").strip() or "Asia/Tashkent"
+    db_path = Path(os.getenv("DB_PATH", "data/bot.db").strip() or "data/bot.db")
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip() or None
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip() or None
+    port_raw = os.getenv("PORT", "").strip()
+    port = int(port_raw) if port_raw.isdigit() else None
+    webhook_url = (
+        os.getenv("WEBHOOK_URL", "").strip()
+        or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+        or None
+    )
+    bot_token = os.getenv("BOT_TOKEN", "").strip()
+    webhook_secret = os.getenv("WEBHOOK_SECRET", "").strip() or None
+    if webhook_url and not webhook_secret and bot_token:
+        # Without a secret anyone could POST fake updates to /webhook; derive a stable one from the token
+        webhook_secret = hashlib.sha256(bot_token.encode()).hexdigest()[:48]
+    return Config(
+        bot_token=bot_token,
+        db_path=db_path,
+        timezone_name=tz_name,
+        tz=resolve_timezone(tz_name),
+        openai_api_key=openai_key,
+        gemini_api_key=gemini_key,
+        port=port,
+        webhook_url=webhook_url,
+        webhook_secret=webhook_secret,
+        database_url=os.getenv("DATABASE_URL", "").strip() or None,
+        db_schema=os.getenv("DB_SCHEMA", "moliya").strip() or "moliya",
+    )

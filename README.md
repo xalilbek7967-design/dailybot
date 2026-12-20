@@ -1,0 +1,52 @@
+# Shaxsiy Moliya va Kunlik Rejalar Telegram Boti
+
+Kirim-chiqimlarni nazorat qilish, qoldiq balansni kuzatish, **Excel (.xlsx)** formatida hisobot yuklab olish hamda **ovozli va yozma kunlik rejalar** (eslatmalar bilan) yuritish uchun Telegram bot.
+
+## Imkoniyatlar
+
+- **Kirim va Chiqim nazorati:**
+  - Tugmalar orqali kategoriya tanlab yoki qo'lda kategoriya yozib kirim/chiqim kiritish.
+  - Tabiiy summa formatlarini tushunish: `3mln`, `3.5 mln`, `50ming`, `2 500 000`.
+  - **Tezkor kiritish:** chatga `+ 3mln Oylik` yoki `- 45ming Tushlik` deb yozish kifoya.
+  - **Balans va Hisobot:** bugun, shu oy, oxirgi 30 kun yoki barcha davr kesimida umumiy kirim, chiqim, qoldiq va kategoriyalar ulushi.
+- **Excel (.xlsx) eksport:**
+  - **Umumiy hisobot** (kirim, chiqim, qoldiq va kategoriyalar bo'yicha foizlar).
+  - **Kirim va Chiqimlar** (rangli qatorlar, filtr, `SUM` formulasi).
+  - **Kunlik rejalar** (yozma va ovozli rejalar holati).
+- **Kunlik rejalar (Ovozli va Yozma):**
+  - Istalgan vaqt to'g'ridan-to'g'ri **ovozli xabar (voice)** yoki **audio** yuborib bugungi rejaga qo'shish.
+  - Rejalarga eslatma vaqtini belgilash (`14:30`, `ertaga 09:00`, `2026-12-20 09:00`).
+  - Eslatma vaqti kelganda bot matn va asl ovozli xabarni qayta yuboradi.
+  - *(Ixtiyoriy)* `.env` faylida `OPENAI_API_KEY` ko'rsatilsa, ovozli rejalar avtomatik matnga ham o'giriladi.
+
+## Ishga tushirish tartibi (kompyuterda)
+
+1. Telegramda [@BotFather](https://t.me/BotFather) ga kiring, `/newbot` buyrug'i bilan yangi bot yarating va **Bot Token** ni oling.
+2. Loyiha papkasida `.env.example` faylidan `.env` nusxa yarating va `BOT_TOKEN=` qatoriga tokeningizni yozing.
+3. `run_bot.bat` faylini ikki marta bosing (yoki terminalda `.\.venv\Scripts\python.exe main.py` buyrug'ini bajaring).
+
+## Doimiy bepul serverga joylash (tavsiya: Oracle Cloud Always Free)
+
+Bot o'chmaydi, ma'lumotlar (SQLite) saqlanib qoladi.
+
+1. [cloud.oracle.com](https://www.oracle.com/cloud/free/) da ro'yxatdan o'ting (karta faqat tekshirish uchun, pul yechilmaydi).
+2. **Compute → Instances → Create**: rasm *Ubuntu 22.04/24.04*, shakl *VM.Standard.A1.Flex* (yoki *E2.1.Micro*), SSH kalitni yuklab oling.
+3. Kompyuterdan bot papkasini serverga yuklang (`.venv`, `data` shart emas):
+   `scp -i kalit.key -r C:\Users\user\Desktop\bot ubuntu@SERVER_IP:~/bot`
+4. Serverga kiring va o'rnating:
+   `ssh -i kalit.key ubuntu@SERVER_IP` → `bash ~/bot/deploy/setup_vps.sh`
+5. Kompyuterdagi lokal botni to'xtating (bitta token ikki joyda ishlamaydi).
+
+Loglar: `sudo journalctl -u moliya-bot -f`. Har kuni 03:00 da baza `~/bot/backups/` ga zaxiralanadi.
+Lokal ma'lumotlarni ham ko'chirish uchun 3-qadamda `data\bot.db` ni ham yuklang.
+
+**PostgreSQL ixtiyoriy:** `.env` ga `DATABASE_URL=postgresql://...` (masalan Neon yoki Supabase) yozilsa, bot SQLite o'rniga shu bazadan foydalanadi (`DB_SCHEMA`, standart `moliya`). Lokal ma'lumotlarni ko'chirish: `python migrate_to_postgres.py`.
+
+## Boshqa bepul serverlar (Render.com / Koyeb) — uxlab qoladi, disk o'chadi
+
+Loyiha `Dockerfile`, `Procfile` va `render.yaml` fayllari bilan tayyorlangan (`PORT` yoki `WEBHOOK_URL`/`RENDER_EXTERNAL_URL` avtomatik aniqlanadi):
+
+1. Loyihani GitHub'ga yuklang (`.env` fayli `.gitignore` da, uni yuklamang).
+2. [Render.com](https://render.com) (karta talab qilmaydi) yoki [Koyeb](https://www.koyeb.com) / [Railway](https://railway.app) da GitHub repozitoriyani ulang.
+3. Environment Variables bo'limiga `BOT_TOKEN` va `TIMEZONE=Asia/Tashkent` ni qo'shing.
+4. **Muhim:** Serverga qo'yganda kompyuteringizda ishlab turgan lokal botni to'xtating, aks holda bitta token bilan ikkita joydan ulanish xato beradi. Render Free rejasida disk vaqtinchalik bo'lgani uchun muhim hisobotlarni botdagi **Excel yuklab olish** tugmasi orqali saqlab olish tavsiya etiladi.

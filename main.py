@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+
+from aiohttp import web
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.types import BotCommand
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
+
+from bot.config import Config, load_config
+from bot.db import Database
+from bot.handlers import setup_routers
+from bot.scheduler import reminder_loop
+
+
+async def _health_handler(_request: web.Request) -> web.Response:
+    return web.Response(text="OK - Bot ishlamoqda")
+
+
+async def _start_health_server(port: int) -> web.AppRunner:
+    app = web.Application()
+    app.router.add_get("/", _health_handler)
+    app.router.add_get("/health", _health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host="0.0.0.0", port=port)
+    await site.start()
+    logging.info("Healthcheck server 0.0.0.0:%s da ishga tushdi", port)
+    return runner
+
+
+async def _run_webhook(bot: Bot, dp: Dispatcher, config: Config) -> None:
+    port = config.port or 8080
+    webhook_base = config.webhook_url.rstrip("/")
+    webhook_path = "/webhook"
+    await bot.set_webhook(
+        url=f"{webhook_base}{webhook_path}",
+        secret_token=config.webhook_secret,
+        drop_pending_updates=False,
+    )
+
+    app = web.Application()
+    app.router.add_get("/", _health_handler)
+    app.router.add_get("/health", _health_handler)
+    SimpleRequestHandler(
+        dispatcher=dp,
+        bot=bot,
+        secret_token=config.webhook_secret,
+    ).register(app, path=webhook_path)
+    setup_application(app, dp, bot=bot)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host="0.0.0.0", port=port)
+    await site.start()
+    logging.info("Webhook server 0.0.0.0:%s da ishga tushdi (%s%s)", port, webhook_base, webhook_path)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await runner.cleanup()
+
+
+async def run() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    )
+    config = load_config()
+    if not config.bot_token or "ExampleYourTelegramBotToken" in config.bot_token:
+        logging.error(
+            "BOT_TOKEN topilmadi! .env faylini yarating va @BotFather tokenini yozing (.env.example ga qarang)."
+        )
+        sys.exit(1)
+
+    db = Database(config.db_path, database_url=config.database_url, schema=config.db_schema)
+    await db.init()
+    logging.info("Baza: %s", f"PostgreSQL (sxema: {config.db_schema})" if db.is_postgres else f"SQLite ({config.db_path})")
+
+    bot = Bot(
+        token=config.bot_token,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    await bot.set_my_commands(
+        [
+            BotCommand(command="start", description="Botni boshlash"),
+            BotCommand(command="kirim", description="Kirim qo'shish"),
+            BotCommand(command="chiqim", description="Chiqim qo'shish"),
+            BotCommand(command="balans", description="Balans va hisobot"),
+            BotCommand(command="excel", description="Excel hisobot yuklab olish"),
+            BotCommand(command="reja", description="Yangi kunlik reja qo'shish"),
+            BotCommand(command="rejalar", description="Kunlik rejalarni ko'rish"),
+            BotCommand(command="reset", description="Hammasini 0 dan boshlash"),
+            BotCommand(command="help", description="Yordam"),
+            BotCommand(command="cancel", description="Amalni bekor qilish"),
+        ]
+    )
+    dp = Dispatcher()
+    dp["db"] = db
+    dp["config"] = config
+    dp.include_router(setup_routers())
+
+    scheduler_task = asyncio.create_task(reminder_loop(bot, db, config.tz))
+    health_runner: web.AppRunner | None = None
+    logging.info("Bot ishga tushdi (Timezone: %s)", config.timezone_name)
+    try:
+        if config.webhook_url:
+            await _run_webhook(bot, dp, config)
+        else:
+            await bot.delete_webhook(drop_pending_updates=False)
+            if config.port:
+                health_runner = await _start_health_server(config.port)
+            await dp.start_polling(bot)
+    finally:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
+        if health_runner is not None:
+            await health_runner.cleanup()
+        await bot.session.close()
+        await db.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        pass

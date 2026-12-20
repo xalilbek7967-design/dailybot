@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.config import Config
 from bot.db import Database
-from bot.keyboards import BTN_CANCEL, BTN_HELP, main_menu_keyboard
+from bot.keyboards import BTN_CANCEL, BTN_HELP, help_keyboard, main_menu_keyboard
 from bot.utils import local_now
 
 router = Router()
@@ -59,7 +59,10 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config: C
 @router.message(F.text == BTN_HELP)
 async def cmd_help(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer(HELP_TEXT, reply_markup=main_menu_keyboard())
+    await message.answer(
+        HELP_TEXT + "\n\n<b>5. Savol yoki muammo bo'lsa:</b>\n• Pastdagi tugma orqali operatorga yozing 👇",
+        reply_markup=help_keyboard(),
+    )
 
 
 @router.message(Command("cancel"))

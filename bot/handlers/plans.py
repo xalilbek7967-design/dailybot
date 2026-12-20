@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+from dataclasses import replace
 from datetime import timedelta
 
 from aiogram import Bot, F, Router
@@ -20,10 +21,11 @@ from bot.keyboards import (
     plan_item_keyboard,
     plans_filter_keyboard,
 )
-from bot.nlp import parse_natural_plan, parse_natural_transactions
+from bot.nlp import parse_natural_plan
 from bot.states import PlanForm, ReminderEditForm
 from bot.transcription import transcribe_telegram_audio
 from bot.utils import local_now, parse_reminder_time
+from bot.voice import analyze_telegram_voice
 
 router = Router()
 
@@ -265,27 +267,33 @@ async def smart_voice_or_audio_handler(
         kind = "voice"
         file_id = message.voice.file_id
         text_content = (message.caption or "").strip()[:500]
-        transcript = await transcribe_telegram_audio(
-            bot, file_id, config.openai_api_key, "voice.ogg", gemini_api_key=config.gemini_api_key
-        )
+        filename = "voice.ogg"
     else:
         kind = "audio"
         file_id = message.audio.file_id
         text_content = (message.caption or message.audio.title or "").strip()[:500]
-        transcript = await transcribe_telegram_audio(
-            bot, file_id, config.openai_api_key, "audio.mp3", gemini_api_key=config.gemini_api_key
+        filename = "audio.mp3"
+
+    await bot.send_chat_action(message.chat.id, "typing")
+    result = await analyze_telegram_voice(bot, file_id, filename, config)
+    transcript = result.transcript if result else ""
+
+    if result and result.items:
+        await save_and_reply_parsed_transactions(
+            message, db, config, result.items, heard_text=transcript or text_content
         )
+        return
 
     combined_text = " ".join(p for p in (text_content, transcript) if p).strip()
-    if combined_text:
-        tx_items = parse_natural_transactions(combined_text, forced_tx_type=None)
-        if tx_items:
-            await save_and_reply_parsed_transactions(
-                message, db, config, tx_items, heard_text=transcript or text_content
-            )
-            return
+    if not result and not text_content:
+        await message.answer(
+            "❗️ Ovozli xabarni tushuna olmadim. Iltimos, aniqroq gapirib qayta yuboring yoki yozib yuboring."
+        )
+        return
 
     parsed_plan = parse_natural_plan(combined_text, now)
+    if result and result.plan_category:
+        parsed_plan = replace(parsed_plan, category=result.plan_category)
     plan_id = await db.add_plan(
         user_id=message.from_user.id,
         plan_date=parsed_plan.plan_date,

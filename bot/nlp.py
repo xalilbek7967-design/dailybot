@@ -139,8 +139,12 @@ INCOME_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
     ("💻 Qo'shimcha daromad", ("frilans", "freelance", "zakaz", "buyurtma", "loyiha", "proyekt", "xizmat", "qo'shimcha", "qoshimcha")),
     ("📈 Biznes / Savdo", ("savdo", "sotdim", "sotuv", "foyda", "biznes", "tushum", "mijoz", "klient", "kassa")),
     ("🎁 Bonus / Sovg'a", ("bonus", "mukofot", "premiya", "sovg'a", "sovga", "to'yona", "toyona", "hayitlik")),
-    ("🔄 Qarz qaytishi", ("qarz", "qaytardi", "qaytarib", "qaytdi")),
+    ("🔄 Qarz qaytishi", ("qaytardi", "qaytarib", "qaytdi")),
 ]
+
+# Debts are not a separate section: they stay as income ("qarz oldim") or
+# expense ("qarz berdim"), just under their own category.
+_DEBT_RETURN_WORDS = ("qaytardi", "qaytarib", "qaytdi")
 
 _INCOME_CUES = (
     "kirim", "tushdi", "keldi", "oylik", "maosh", "avans", "daromad",
@@ -150,7 +154,7 @@ _INCOME_CUES = (
 )
 
 _EXPENSE_CUES = (
-    "chiqim", "ketdi", "berdim", "berdik", "ishlatdim", "sarfladim",
+    "chiqim", "ketdi", "berdim", "berdik", "qaytardim", "ishlatdim", "sarfladim",
     "to'ladim", "toladim", "xarajat", "rasxod", "sotib oldim",
     "sotib oldin", "xarid qildim", "tashladim", "o'tkazdim",
     "otkazdim", "yubordim",
@@ -239,7 +243,9 @@ def normalize_uzbek_spoken_numbers(text: str) -> str:
         value = total + current
         if value > 0:
             formatted = str(int(round(value))) if abs(value - round(value)) < 1e-6 else str(value)
-            trailing = raw_tok[len(raw_tok.rstrip(",.!?;:")) :]
+            # Keep punctuation from the LAST number word ("ikki yuz ming," -> "200000,")
+            last_tok = tokens[j - 1]
+            trailing = last_tok[len(last_tok.rstrip(",.!?;:")) :]
             out.append(formatted + trailing)
             i = j
         else:
@@ -278,7 +284,13 @@ def _parse_numeric_token(num_part: str, unit: str | None) -> float | None:
 
 def classify_category(tx_type: str, text: str) -> str:
     """Infer the best matching category from Uzbek text keywords."""
-    low = text.lower()
+    low = text.lower().replace("’", "'")
+    if "qarz" in low:
+        if tx_type == "income":
+            if any(w in low for w in _DEBT_RETURN_WORDS) and "qaytardim" not in low:
+                return "🔄 Qarz qaytishi"
+            return "🤝 Qarz oldim"
+        return "🤝 Qarz berdim"
     table = INCOME_KEYWORDS if tx_type == "income" else EXPENSE_KEYWORDS
     for category, keywords in table:
         for kw in keywords:
@@ -352,6 +364,37 @@ def _clean_note(clause: str, amount_span: tuple[int, int]) -> str:
     return note[:150]
 
 
+def _split_multi_amount_clause(clause: str) -> list[str]:
+    """Split 'go'sht 200000 benzin 50000' (no punctuation) into one piece per amount.
+
+    Only amounts that look like money (with a unit or >= 1000) count, so counts
+    like '2 ta non 5000' stay together.
+    """
+    money = [
+        m
+        for m in _NUMERIC_AMOUNT_RE.finditer(clause)
+        if (v := _parse_numeric_token(m.group(1), m.group(2))) is not None
+        and (m.group(2) or v >= 1000)
+    ]
+    if len(money) < 2:
+        return [clause]
+
+    parts: list[str] = []
+    if not clause[: money[0].start()].strip():
+        # Amount comes first: "200000 go'sht 50000 benzin"
+        for i, m in enumerate(money):
+            end = money[i + 1].start() if i + 1 < len(money) else len(clause)
+            parts.append(clause[m.start() : end])
+    else:
+        # Amount comes last: "go'sht 200000 benzin 50000"
+        start = 0
+        for i, m in enumerate(money):
+            end = m.end() if i + 1 < len(money) else len(clause)
+            parts.append(clause[start:end])
+            start = m.end()
+    return [p.strip() for p in parts if p.strip()]
+
+
 def parse_natural_transactions(
     raw_text: str,
     forced_tx_type: str | None = None,
@@ -377,8 +420,15 @@ def parse_natural_transactions(
     cleaned_for_money = re.sub(r"\bsoat\s+\d{1,2}(?:\s*(?:da|ga|larda|yarim(?:da|ga)?))?\b", " ", cleaned_for_money, flags=re.IGNORECASE)
 
     # Split into candidate clauses on commas, newlines, semicolons, or ' va '
-    raw_clauses = re.split(r"[,\n;]+|\s+(?:va|hamda)\s+", cleaned_for_money, flags=re.IGNORECASE)
-    clauses = [c.strip() for c in raw_clauses if c.strip()]
+    raw_clauses = re.split(
+        r"[,\n;]+|(?<=\d)\.\s+|\s+(?:va|hamda|keyin|so'ng|song|undan\s+keyin)\s+",
+        cleaned_for_money,
+        flags=re.IGNORECASE,
+    )
+    clauses: list[str] = []
+    for c in raw_clauses:
+        if c.strip():
+            clauses.extend(_split_multi_amount_clause(c.strip()))
 
     # Global fallback type inferred from full message (e.g. "... chiqim")
     global_type = forced_tx_type or _infer_tx_type(cleaned_for_money, fallback_type=None)

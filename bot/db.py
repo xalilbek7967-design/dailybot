@@ -586,6 +586,43 @@ class Database:
         """Mark a plan reminder as delivered."""
         await self._b.execute("UPDATE daily_plans SET reminded = 1 WHERE id = ?", (plan_id,))
 
+    # ---------- Admin ----------
+
+    async def get_user_stats(self, today_iso: str, week_ago_iso: str) -> dict[str, int]:
+        """User counts for the admin panel (dates as 'YYYY-MM-DD')."""
+
+        async def _one(query: str, params: Sequence[Any] = ()) -> int:
+            row = await self._b.fetchone(query, params)
+            return int(row[0]) if row and row[0] is not None else 0
+
+        return {
+            "total": await _one("SELECT COUNT(*) FROM users"),
+            "new_today": await _one("SELECT COUNT(*) FROM users WHERE created_at >= ?", (today_iso,)),
+            "new_week": await _one("SELECT COUNT(*) FROM users WHERE created_at >= ?", (week_ago_iso,)),
+            "active_week": await _one(
+                """
+                SELECT COUNT(*) FROM (
+                    SELECT user_id FROM transactions WHERE created_at >= ?
+                    UNION
+                    SELECT user_id FROM daily_plans WHERE created_at >= ?
+                ) AS active_users
+                """,
+                (week_ago_iso, week_ago_iso),
+            ),
+            "transactions": await _one("SELECT COUNT(*) FROM transactions"),
+            "plans": await _one("SELECT COUNT(*) FROM daily_plans"),
+        }
+
+    async def get_all_user_ids(self) -> list[int]:
+        rows = await self._b.fetchall("SELECT user_id FROM users ORDER BY created_at ASC")
+        return [int(r[0]) for r in rows]
+
+    async def get_user_brief(self, user_id: int) -> tuple[str, str] | None:
+        row = await self._b.fetchone(
+            "SELECT full_name, username FROM users WHERE user_id = ?", (user_id,)
+        )
+        return (str(row[0] or ""), str(row[1] or "")) if row else None
+
     @staticmethod
     def _row_to_tx(row: tuple) -> Transaction:
         return Transaction(

@@ -30,8 +30,8 @@ from bot.keyboards import (
 )
 from bot.nlp import ParsedTransactionItem, classify_category, parse_natural_plan, parse_natural_transactions
 from bot.states import FinanceForm
-from bot.transcription import transcribe_telegram_audio
 from bot.utils import format_money, local_now, parse_amount, period_bounds
+from bot.voice import analyze_telegram_voice
 
 router = Router()
 
@@ -165,19 +165,18 @@ async def receive_smart_finance_entry(
     if message.voice or message.audio:
         file_id = message.voice.file_id if message.voice else message.audio.file_id
         ext = "voice.ogg" if message.voice else "audio.mp3"
-        raw_text = await transcribe_telegram_audio(
-            bot, file_id, config.openai_api_key, ext, gemini_api_key=config.gemini_api_key
-        )
-        if not raw_text:
+        await bot.send_chat_action(message.chat.id, "typing")
+        result = await analyze_telegram_voice(bot, file_id, ext, config, forced_tx_type=forced_type)
+        if not result:
             await message.answer(
                 "❗️ Ovozli xabarni matnga o'girib bo'lmadi. Iltimos, aniqroq gapiring yoki yozib yuboring."
             )
             return
-        heard_text = raw_text
+        heard_text = result.transcript
+        items = result.items
     else:
-        raw_text = message.text.strip()
+        items = parse_natural_transactions(message.text.strip(), forced_tx_type=forced_type)
 
-    items = parse_natural_transactions(raw_text, forced_tx_type=forced_type)
     if not items:
         await message.answer(
             "❗️ Summani aniqlay olmadim.\n"

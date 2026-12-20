@@ -1,0 +1,322 @@
+"""Admin panel (user stats, broadcast) and the user <-> operator support chat."""
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+from datetime import timedelta
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from bot.config import Config
+from bot.db import Database
+from bot.keyboards import (
+    BTN_SUPPORT_END,
+    MAIN_MENU_BUTTONS,
+    admin_panel_keyboard,
+    main_menu_keyboard,
+    support_chat_keyboard,
+)
+from bot.states import AdminForm, SupportForm
+from bot.utils import local_now
+
+logger = logging.getLogger(__name__)
+router = Router()
+
+# Messages that are part of a conversation (not menu buttons or commands)
+_CONTENT = ~F.text.in_(MAIN_MENU_BUTTONS) & ~F.text.startswith("/")
+
+# Keep running broadcast tasks referenced so they are not garbage-collected
+_background: set[asyncio.Task] = set()
+
+
+def _user_label(full_name: str, username: str, user_id: int) -> str:
+    name = html.escape(full_name or "Ismsiz")
+    uname = f" (@{html.escape(username)})" if username else ""
+    return f"<b>{name}</b>{uname}\n🆔 <code>{user_id}</code>"
+
+
+def _reply_button(user_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="✍️ Javob yozish", callback_data=f"sup_reply:{user_id}")]]
+    )
+
+
+def _user_reply_button() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="💬 Operatorga javob yozish", callback_data="support:continue")]]
+    )
+
+
+# ===================== ADMIN PANEL =====================
+
+
+async def _stats_text(db: Database, config: Config) -> str:
+    today = local_now(config.tz).date()
+    s = await db.get_user_stats(today.isoformat(), (today - timedelta(days=6)).isoformat())
+    return (
+        "🛠 <b>Admin panel</b>\n\n"
+        f"👥 Jami foydalanuvchilar: <b>{s['total']}</b>\n"
+        f"🆕 Bugun qo'shilgan: <b>{s['new_today']}</b>\n"
+        f"📅 Oxirgi 7 kunda qo'shilgan: <b>{s['new_week']}</b>\n"
+        f"🔥 Oxirgi 7 kunda faol: <b>{s['active_week']}</b>\n\n"
+        f"🧾 Jami kirim-chiqim yozuvlari: <b>{s['transactions']}</b>\n"
+        f"📝 Jami rejalar: <b>{s['plans']}</b>"
+    )
+
+
+@router.message(Command("admin"))
+async def cmd_admin(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+    if not config.is_admin(message.from_user.id):
+        await message.answer("⛔️ Bu bo'lim faqat admin uchun.")
+        return
+    await state.clear()
+    await message.answer(await _stats_text(db, config), reply_markup=admin_panel_keyboard())
+
+
+@router.callback_query(F.data == "adm:stats")
+async def cb_admin_stats(callback: CallbackQuery, db: Database, config: Config) -> None:
+    if not config.is_admin(callback.from_user.id):
+        await callback.answer("Faqat admin uchun", show_alert=True)
+        return
+    if callback.message:
+        try:
+            await callback.message.edit_text(await _stats_text(db, config), reply_markup=admin_panel_keyboard())
+        except TelegramBadRequest:
+            pass  # "message is not modified"
+    await callback.answer("Yangilandi")
+
+
+@router.callback_query(F.data == "adm:bc")
+async def cb_admin_broadcast(callback: CallbackQuery, state: FSMContext, config: Config) -> None:
+    if not config.is_admin(callback.from_user.id):
+        await callback.answer("Faqat admin uchun", show_alert=True)
+        return
+    await state.set_state(AdminForm.waiting_broadcast)
+    if callback.message:
+        await callback.message.answer(
+            "📢 <b>Hammaga yuboriladigan xabarni yuboring.</b>\n"
+            "Matn, rasm, video, ovozli xabar — istalgan turdagi bo'lishi mumkin.\n\n"
+            "Bekor qilish uchun /cancel"
+        )
+    await callback.answer()
+
+
+@router.message(AdminForm.waiting_broadcast, _CONTENT)
+async def receive_broadcast(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+    if not config.is_admin(message.from_user.id):
+        await state.clear()
+        return
+    total = len(await db.get_all_user_ids())
+    await state.set_state(AdminForm.confirm_broadcast)
+    await state.update_data(bc_chat=message.chat.id, bc_msg=message.message_id)
+    await message.answer(
+        f"Yuqoridagi xabar <b>{total}</b> ta foydalanuvchiga yuboriladi. Tasdiqlaysizmi?",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="✅ Ha, yuborish", callback_data="adm:bc_go")],
+                [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="flow:cancel")],
+            ]
+        ),
+    )
+
+
+async def _run_broadcast(bot: Bot, db: Database, admin_id: int, from_chat: int, msg_id: int) -> None:
+    user_ids = await db.get_all_user_ids()
+    sent = blocked = failed = 0
+    for uid in user_ids:
+        for _attempt in range(2):
+            try:
+                await bot.copy_message(chat_id=uid, from_chat_id=from_chat, message_id=msg_id)
+                sent += 1
+                break
+            except TelegramRetryAfter as exc:
+                await asyncio.sleep(exc.retry_after + 1)
+                continue
+            except TelegramForbiddenError:
+                blocked += 1
+                break
+            except Exception as exc:
+                logger.warning("Broadcast %s ga yuborilmadi: %s", uid, exc)
+                failed += 1
+                break
+        await asyncio.sleep(0.05)  # ~20 messages per second, under Telegram's limit
+    await bot.send_message(
+        admin_id,
+        "📢 <b>Xabar yuborish yakunlandi</b>\n\n"
+        f"✅ Yetkazildi: <b>{sent}</b>\n"
+        f"🚫 Botni bloklagan: <b>{blocked}</b>\n"
+        f"⚠️ Xato: <b>{failed}</b>",
+    )
+
+
+@router.callback_query(AdminForm.confirm_broadcast, F.data == "adm:bc_go")
+async def cb_broadcast_go(
+    callback: CallbackQuery, state: FSMContext, bot: Bot, db: Database, config: Config
+) -> None:
+    if not config.is_admin(callback.from_user.id):
+        await callback.answer("Faqat admin uchun", show_alert=True)
+        return
+    data = await state.get_data()
+    await state.clear()
+    task = asyncio.create_task(
+        _run_broadcast(bot, db, callback.from_user.id, data["bc_chat"], data["bc_msg"])
+    )
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    if callback.message:
+        await callback.message.edit_text("⏳ Xabar yuborilmoqda... Tugagach hisobot keladi.")
+    await callback.answer()
+
+
+# ===================== SUPPORT (user -> operator) =====================
+
+
+async def _notify_admins(bot: Bot, config: Config, text: str, user_id: int) -> int:
+    delivered = 0
+    for admin_id in config.admin_ids:
+        try:
+            await bot.send_message(admin_id, text, reply_markup=_reply_button(user_id))
+            delivered += 1
+        except Exception as exc:
+            logger.warning("Adminga (%s) xabar yetmadi: %s", admin_id, exc)
+    return delivered
+
+
+@router.callback_query(F.data.in_({"support:start", "support:continue"}))
+async def cb_support_start(callback: CallbackQuery, state: FSMContext, bot: Bot, config: Config) -> None:
+    await callback.answer()
+    if not callback.message:
+        return
+    if not config.admin_ids:
+        await callback.message.answer("Hozircha operator ulanmagan. Keyinroq urinib ko'ring.")
+        return
+    await state.set_state(SupportForm.chatting)
+    await callback.message.answer(
+        "👨‍💼 <b>Operator bilan aloqa</b>\n\n"
+        "Savol yoki muammoingizni yozing — matn, rasm yoki ovozli xabar yuborishingiz mumkin. "
+        "Operator javobi shu yerga keladi.\n\n"
+        f"Tugatish uchun «{BTN_SUPPORT_END}» tugmasini bosing.",
+        reply_markup=support_chat_keyboard(),
+    )
+    if callback.data == "support:start":
+        u = callback.from_user
+        await _notify_admins(
+            bot,
+            config,
+            "🔔 <b>Yangi murojaat!</b>\n" + _user_label(u.full_name, u.username or "", u.id)
+            + "\n\nOperator bilan bog'lanmoqchi.",
+            u.id,
+        )
+
+
+@router.message(SupportForm.chatting, _CONTENT)
+async def support_user_message(message: Message, bot: Bot, config: Config) -> None:
+    u = message.from_user
+    header = "💬 <b>Murojaat</b>\n" + _user_label(u.full_name, u.username or "", u.id)
+    delivered = 0
+    for admin_id in config.admin_ids:
+        try:
+            if message.text:
+                await bot.send_message(
+                    admin_id,
+                    f"{header}\n\n{html.escape(message.text)}",
+                    reply_markup=_reply_button(u.id),
+                )
+            else:
+                await bot.send_message(admin_id, header)
+                await bot.copy_message(
+                    chat_id=admin_id,
+                    from_chat_id=message.chat.id,
+                    message_id=message.message_id,
+                    reply_markup=_reply_button(u.id),
+                )
+            delivered += 1
+        except Exception as exc:
+            logger.warning("Murojaat adminga (%s) yetmadi: %s", admin_id, exc)
+    if delivered:
+        await message.answer("✅ Operatorga yuborildi. Javobni shu yerda olasiz.")
+    else:
+        await message.answer("❗️ Hozir operatorga yetkazib bo'lmadi. Birozdan keyin qayta urinib ko'ring.")
+
+
+@router.message(F.text == BTN_SUPPORT_END)
+async def support_end(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Suhbat yakunlandi. Rahmat! 🙏", reply_markup=main_menu_keyboard())
+
+
+# ===================== Operator reply (admin -> user) =====================
+
+
+@router.callback_query(F.data.startswith("sup_reply:"))
+async def cb_admin_reply(callback: CallbackQuery, state: FSMContext, db: Database, config: Config) -> None:
+    if not config.is_admin(callback.from_user.id):
+        await callback.answer("Faqat admin uchun", show_alert=True)
+        return
+    user_id = int(callback.data.split(":", 1)[1])
+    await state.set_state(AdminForm.replying)
+    await state.update_data(reply_to=user_id)
+    brief = await db.get_user_brief(user_id)
+    label = _user_label(brief[0], brief[1], user_id) if brief else f"🆔 <code>{user_id}</code>"
+    if callback.message:
+        await callback.message.answer(
+            f"✍️ Javobingizni yozing, u foydalanuvchiga yuboriladi:\n{label}\n\nBekor qilish: /cancel"
+        )
+    await callback.answer()
+
+
+def _replied_user_id(message: Message) -> int | None:
+    """User id from the '✍️ Javob yozish' button of the message the admin replied to."""
+    reply = message.reply_to_message
+    markup = reply.reply_markup if reply else None
+    if not markup:
+        return None
+    for row in markup.inline_keyboard:
+        for btn in row:
+            if btn.callback_data and btn.callback_data.startswith("sup_reply:"):
+                return int(btn.callback_data.split(":", 1)[1])
+    return None
+
+
+async def _send_operator_answer(message: Message, bot: Bot, user_id: int) -> None:
+    try:
+        await bot.send_message(user_id, "👨‍💼 <b>Operator javobi:</b>")
+        await bot.copy_message(
+            chat_id=user_id,
+            from_chat_id=message.chat.id,
+            message_id=message.message_id,
+            reply_markup=_user_reply_button(),
+        )
+        await message.answer("✅ Javob foydalanuvchiga yuborildi.")
+    except TelegramForbiddenError:
+        await message.answer("🚫 Foydalanuvchi botni bloklagan, javob yetmadi.")
+    except Exception as exc:
+        await message.answer(f"⚠️ Yuborib bo'lmadi: {html.escape(str(exc))}")
+
+
+@router.message(AdminForm.replying, _CONTENT)
+async def admin_reply_message(message: Message, state: FSMContext, bot: Bot, config: Config) -> None:
+    if not config.is_admin(message.from_user.id):
+        await state.clear()
+        return
+    data = await state.get_data()
+    await state.clear()
+    await _send_operator_answer(message, bot, int(data["reply_to"]))
+
+
+async def _is_admin_reply(message: Message, config: Config) -> bool | dict[str, int]:
+    if not message.from_user or not config.is_admin(message.from_user.id):
+        return False
+    user_id = _replied_user_id(message)
+    return {"reply_user_id": user_id} if user_id is not None else False
+
+
+@router.message(F.reply_to_message, _CONTENT, _is_admin_reply)
+async def admin_direct_reply(message: Message, bot: Bot, reply_user_id: int) -> None:
+    """Admin can also just use Telegram's 'Reply' on a user's message."""
+    await _send_operator_answer(message, bot, reply_user_id)

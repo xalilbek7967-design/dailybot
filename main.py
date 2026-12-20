@@ -8,12 +8,13 @@ from aiohttp import web
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand
+from aiogram.types import BotCommand, BotCommandScopeChat
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 
 from bot.config import Config, load_config
 from bot.db import Database
 from bot.handlers import setup_routers
+from bot.middlewares import RegisterUserMiddleware
 from bot.scheduler import reminder_loop
 
 
@@ -84,23 +85,37 @@ async def run() -> None:
         token=config.bot_token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-    await bot.set_my_commands(
-        [
-            BotCommand(command="start", description="Botni boshlash"),
-            BotCommand(command="kirim", description="Kirim qo'shish"),
-            BotCommand(command="chiqim", description="Chiqim qo'shish"),
-            BotCommand(command="balans", description="Balans va hisobot"),
-            BotCommand(command="excel", description="Excel hisobot yuklab olish"),
-            BotCommand(command="reja", description="Yangi kunlik reja qo'shish"),
-            BotCommand(command="rejalar", description="Kunlik rejalarni ko'rish"),
-            BotCommand(command="reset", description="Hammasini 0 dan boshlash"),
-            BotCommand(command="help", description="Yordam"),
-            BotCommand(command="cancel", description="Amalni bekor qilish"),
-        ]
-    )
+    user_commands = [
+        BotCommand(command="start", description="Botni boshlash"),
+        BotCommand(command="kirim", description="Kirim qo'shish"),
+        BotCommand(command="chiqim", description="Chiqim qo'shish"),
+        BotCommand(command="balans", description="Balans va hisobot"),
+        BotCommand(command="excel", description="Excel hisobot yuklab olish"),
+        BotCommand(command="reja", description="Yangi kunlik reja qo'shish"),
+        BotCommand(command="rejalar", description="Kunlik rejalarni ko'rish"),
+        BotCommand(command="reset", description="Hammasini 0 dan boshlash"),
+        BotCommand(command="help", description="Yordam"),
+        BotCommand(command="cancel", description="Amalni bekor qilish"),
+    ]
+    await bot.set_my_commands(user_commands)
+    # Admins additionally see /admin in their command menu
+    for admin_id in config.admin_ids:
+        try:
+            await bot.set_my_commands(
+                [*user_commands, BotCommand(command="admin", description="🛠 Admin panel")],
+                scope=BotCommandScopeChat(chat_id=admin_id),
+            )
+        except Exception as exc:  # admin has not opened the bot yet
+            logging.warning("Admin %s uchun buyruqlar o'rnatilmadi: %s", admin_id, exc)
+    if not config.admin_ids:
+        logging.warning("ADMIN_IDS bo'sh: admin panel va operator aloqasi o'chiq.")
+
     dp = Dispatcher()
     dp["db"] = db
     dp["config"] = config
+    register_users = RegisterUserMiddleware()
+    dp.message.outer_middleware(register_users)
+    dp.callback_query.outer_middleware(register_users)
     dp.include_router(setup_routers())
 
     scheduler_task = asyncio.create_task(reminder_loop(bot, db, config.tz))

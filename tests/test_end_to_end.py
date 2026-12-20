@@ -26,7 +26,9 @@ from bot.db import Database
 from bot.handlers import setup_routers
 from bot.scheduler import send_plan_reminder
 from bot.transcription import _decode_audio_to_wav_bytes
+from bot.nlp import parse_natural_transactions
 from bot.utils import local_now
+from bot.voice import VoiceResult
 
 
 def _make_ogg_vorbis_bytes() -> bytes:
@@ -62,6 +64,14 @@ def test_pyav_ogg_opus_to_wav_decoding() -> None:
         assert wf.getnframes() > 0
 
 
+def _fake_voice(transcript: str) -> AsyncMock:
+    """Voice analysis without Gemini: transcript + the rule-based parser (the fallback path)."""
+    items = parse_natural_transactions(transcript)
+    return AsyncMock(
+        return_value=VoiceResult(transcript=transcript, kind="finance" if items else "plan", items=items)
+    )
+
+
 def _make_mock_bot() -> MagicMock:
     bot = MagicMock()
     bot.id = 9003482261
@@ -76,6 +86,7 @@ def _make_mock_bot() -> MagicMock:
     bot.send_message = AsyncMock(side_effect=lambda **kw: sent_calls.append({"method": "send_message", **kw}))
     bot.send_voice = AsyncMock(side_effect=lambda **kw: sent_calls.append({"method": "send_voice", **kw}))
     bot.send_audio = AsyncMock(side_effect=lambda **kw: sent_calls.append({"method": "send_audio", **kw}))
+    bot.send_chat_action = AsyncMock(return_value=True)
     bot.sent_calls = sent_calls
     return bot
 
@@ -147,11 +158,11 @@ async def test_full_end_to_end_finance_plans_excel_voice_and_reminders(tmp_path:
 
         # 5. Voice messages for BOTH finance AND plan
         voice_obj = Voice(file_id="VOICE_FILE_1", file_unique_id="u1", duration=3)
-        with patch("bot.handlers.plans.transcribe_telegram_audio", new=AsyncMock(return_value="ellik ming ovqatga chiqim")):
+        with patch("bot.handlers.plans.analyze_telegram_voice", new=_fake_voice("ellik ming ovqatga chiqim")):
             await dp.feed_update(bot, _msg_update(7, user, chat, voice=voice_obj))
 
         voice_plan = Voice(file_id="VOICE_FILE_2", file_unique_id="u2", duration=4)
-        with patch("bot.handlers.plans.transcribe_telegram_audio", new=AsyncMock(return_value="ertaga soat 16:00 da klinika ko'rigi")):
+        with patch("bot.handlers.plans.analyze_telegram_voice", new=_fake_voice("ertaga soat 16:00 da klinika ko'rigi")):
             await dp.feed_update(bot, _msg_update(8, user, chat, voice=voice_plan))
 
         # Verify voice finance added 50,000 expense

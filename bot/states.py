@@ -18,6 +18,16 @@ class PlanForm(StatesGroup):
     waiting_reminder = State()
 
 
+class AdminForm(StatesGroup):
+    waiting_broadcast = State()
+    confirm_broadcast = State()
+    replying = State()
+
+
+class SupportForm(StatesGroup):
+    chatting = State()
+
+
 class ReminderEditForm(StatesGroup):
     waiting_time = State()
     waiting_edit_text = State()

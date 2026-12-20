@@ -16,6 +16,7 @@ INCOME_CATEGORIES: list[str] = [
     "💻 Qo'shimcha daromad",
     "📈 Biznes / Savdo",
     "🎁 Bonus / Sovg'a",
+    "🤝 Qarz oldim",
     "🔄 Qarz qaytishi",
     "➕ Boshqa kirim",
 ]
@@ -28,6 +29,7 @@ EXPENSE_CATEGORIES: list[str] = [
     "💊 Sog'liq / Dori",
     "📱 Aloqa / Internet",
     "🎓 Ta'lim / Kurslar",
+    "🤝 Qarz berdim",
     "🎉 Dam olish / Boshqa",
 ]
 
@@ -55,6 +57,15 @@ class Config:
     webhook_secret: str | None = None
     database_url: str | None = None
     db_schema: str = "moliya"
+    admin_ids: frozenset[int] = frozenset()
+
+    def is_admin(self, user_id: int | None) -> bool:
+        return user_id is not None and user_id in self.admin_ids
+
+
+def parse_admin_ids(raw: str) -> frozenset[int]:
+    """'123, 456' -> {123, 456}; anything that is not a number is ignored."""
+    return frozenset(int(p) for p in raw.replace(";", ",").split(",") if p.strip().isdigit())
 
 
 def load_config() -> Config:
@@ -87,4 +98,5 @@ def load_config() -> Config:
         webhook_secret=webhook_secret,
         database_url=os.getenv("DATABASE_URL", "").strip() or None,
         db_schema=os.getenv("DB_SCHEMA", "moliya").strip() or "moliya",
+        admin_ids=parse_admin_ids(os.getenv("ADMIN_IDS", "")),
     )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import wave
 from io import BytesIO
 
@@ -10,6 +11,38 @@ import aiohttp
 from aiogram import Bot
 
 logger = logging.getLogger(__name__)
+
+# Tried in order: if one is overloaded (503) or slow, the next one answers.
+_DEFAULT_GEMINI_MODELS = ("gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.1-flash-lite")
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+def gemini_models() -> list[str]:
+    """GEMINI_MODEL from .env (comma-separated allowed) first, then the defaults."""
+    custom = [m.strip() for m in os.getenv("GEMINI_MODEL", "").split(",") if m.strip()]
+    return list(dict.fromkeys(custom + list(_DEFAULT_GEMINI_MODELS)))
+
+
+async def gemini_generate(payload: dict, api_key: str, timeout_s: float = 25) -> str:
+    """POST to Gemini, falling back through the model list; returns the answer text or ''."""
+    for model in gemini_models():
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_s)) as session:
+                async with session.post(
+                    GEMINI_URL.format(model=model), json=payload, headers={"x-goog-api-key": api_key}
+                ) as resp:
+                    if resp.status != 200:
+                        logger.warning("Gemini %s: HTTP %s, keyingi modelga o'tiladi", model, resp.status)
+                        continue
+                    data = await resp.json()
+        except Exception as exc:
+            logger.warning("Gemini %s javob bermadi (%s), keyingi modelga o'tiladi", model, type(exc).__name__)
+            continue
+        parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        text = "".join(str(p.get("text", "")) for p in parts).strip()
+        if text:
+            return text
+    return ""
 
 
 def _decode_audio_to_wav_bytes(audio_bytes: bytes) -> bytes:
@@ -64,10 +97,6 @@ async def _gemini_stt(
     mime_type: str = "audio/ogg",
 ) -> str:
     """Transcribe Uzbek audio accurately (including personal names) via Gemini REST API."""
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={api_key}"
-    )
     payload = {
         "contents": [
             {
@@ -91,18 +120,7 @@ async def _gemini_stt(
         ],
         "generationConfig": {"temperature": 0.0},
     }
-    timeout = aiohttp.ClientTimeout(total=30)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(url, json=payload) as resp:
-            if resp.status != 200:
-                logger.warning("Gemini STT failed with HTTP %s", resp.status)
-                return ""
-            data = await resp.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                return ""
-            parts = candidates[0].get("content", {}).get("parts") or []
-            return "".join(str(p.get("text", "")) for p in parts).strip()
+    return await gemini_generate(payload, api_key)
 
 
 async def _whisper_api_stt(
@@ -144,16 +162,33 @@ async def transcribe_telegram_audio(
     """Transcribe Telegram voice/audio using Gemini/Whisper (if keys set) or free Google STT."""
     if not file_id:
         return ""
-
     try:
-        tg_file = await bot.get_file(file_id)
-        if not tg_file.file_path:
-            return ""
+        audio_bytes = await download_telegram_file(bot, file_id)
+    except Exception as exc:
+        logger.warning("Ovozli faylni yuklab bo'lmadi: %s", exc)
+        return ""
+    if not audio_bytes:
+        return ""
+    return await transcribe_audio_bytes(audio_bytes, filename, api_key, gemini_api_key)
 
-        buffer = BytesIO()
-        await bot.download_file(tg_file.file_path, destination=buffer)
-        audio_bytes = buffer.getvalue()
 
+async def download_telegram_file(bot: Bot, file_id: str) -> bytes:
+    tg_file = await bot.get_file(file_id)
+    if not tg_file.file_path:
+        return b""
+    buffer = BytesIO()
+    await bot.download_file(tg_file.file_path, destination=buffer)
+    return buffer.getvalue()
+
+
+async def transcribe_audio_bytes(
+    audio_bytes: bytes,
+    filename: str = "voice.ogg",
+    api_key: str | None = None,
+    gemini_api_key: str | None = None,
+) -> str:
+    """Gemini -> Whisper -> free Google STT, first one that returns text wins."""
+    try:
         if gemini_api_key:
             mime = "audio/mpeg" if filename.endswith(".mp3") else "audio/ogg"
             text = await _gemini_stt(audio_bytes, gemini_api_key, mime_type=mime)

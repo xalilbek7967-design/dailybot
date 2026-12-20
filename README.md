@@ -18,6 +18,11 @@ Kirim-chiqimlarni nazorat qilish, qoldiq balansni kuzatish, **Excel (.xlsx)** fo
   - Rejalarga eslatma vaqtini belgilash (`14:30`, `ertaga 09:00`, `2026-12-20 09:00`).
   - Eslatma vaqti kelganda bot matn va asl ovozli xabarni qayta yuboradi.
   - *(Ixtiyoriy)* `.env` faylida `OPENAI_API_KEY` ko'rsatilsa, ovozli rejalar avtomatik matnga ham o'giriladi.
+- **Ovozni tushunish (Gemini):** `.env` da `GEMINI_API_KEY` bo'lsa, Gemini ovozni eshitib o'zi kirim/chiqim yoki reja ekanini, summani va kategoriyani aniqlaydi. Bitta xabardagi bir nechta summa alohida yoziladi. Model band bo'lsa keyingi modelga o'tadi; Gemini umuman ishlamasa oddiy matnga o'girish + qoidalar ishlaydi.
+- **Admin panel:** `.env` da `ADMIN_IDS=<Telegram ID>` yozing, keyin botga `/admin` yuboring:
+  - foydalanuvchilar soni (jami, bugun, 7 kunda yangi va faol);
+  - **📢 Hammaga xabar yuborish** — matn, rasm, video yoki ovozli xabar, tasdiqlagandan keyin barcha userlarga boradi va hisobot keladi.
+- **Operator bilan aloqa:** user **ℹ️ Yordam** → **👨‍💼 Operator bilan bog'lanish** ni bossa adminga xabar keladi. User yozganlari adminga boradi; admin **✍️ Javob yozish** tugmasi yoki oddiy Telegram «Reply» bilan javob beradi.
 
 ## Ishga tushirish tartibi (kompyuterda)
 

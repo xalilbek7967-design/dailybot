@@ -17,6 +17,7 @@ BTN_PLANS = "📝 Kunlik rejalar"
 BTN_CANCEL = "❌ Bekor qilish"
 BTN_SKIP = "⏭ O'tkazib yuborish"
 BTN_HELP = "ℹ️ Yordam"
+BTN_SUPPORT_END = "✅ Suhbatni yakunlash"
 
 MAIN_MENU_BUTTONS: frozenset[str] = frozenset(
     {
@@ -26,6 +27,7 @@ MAIN_MENU_BUTTONS: frozenset[str] = frozenset(
         BTN_PLANS,
         BTN_CANCEL,
         BTN_HELP,
+        BTN_SUPPORT_END,
     }
 )
 
@@ -38,6 +40,30 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton(text=BTN_HELP)],
         ],
         resize_keyboard=True,
+    )
+
+
+def support_chat_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=BTN_SUPPORT_END)]],
+        resize_keyboard=True,
+    )
+
+
+def help_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="👨‍💼 Operator bilan bog'lanish", callback_data="support:start")]
+        ]
+    )
+
+
+def admin_panel_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm:stats")],
+            [InlineKeyboardButton(text="📢 Hammaga xabar yuborish", callback_data="adm:bc")],
+        ]
     )
 
 

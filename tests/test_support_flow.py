@@ -143,3 +143,34 @@ async def test_new_users_are_posted_to_channel(tmp_path: Path) -> None:
         assert len([c for c in bot.calls if c[0] == "send_message" and c[1][0][0] == channel.id]) == 1
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_connect_with_ulash_command(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    config = Config(bot_token="1:T", db_path=tmp_path / "u.db", timezone_name="Asia/Tashkent",
+                    tz=resolve_timezone("Asia/Tashkent"), openai_api_key=None, admin_ids=frozenset({ADMIN.id}))
+    db = Database(config.db_path)
+    await db.init()
+    dp = Dispatcher()
+    dp["db"], dp["config"] = db, config
+    dp.include_router(setup_routers())
+    bot = _fake_bot()
+    mine = Chat(id=-100111, type="channel", title="Qaydnoma malumotlari")
+    theirs = Chat(id=-100222, type="channel", title="Begona")
+
+    def post(n: int, chat: Chat) -> Update:
+        return Update(update_id=n, channel_post=Message(
+            message_id=n, date=datetime(2026, 12, 21, 10, 0), chat=chat, sender_chat=chat, text="/ulash"))
+
+    try:
+        bot.get_chat_administrators = AsyncMock(return_value=[SimpleNamespace(user=SimpleNamespace(id=12345))])
+        await dp.feed_update(bot, post(1, theirs))
+        assert await db.get_setting("log_channel_id") is None
+
+        bot.get_chat_administrators = AsyncMock(return_value=[SimpleNamespace(user=SimpleNamespace(id=ADMIN.id))])
+        await dp.feed_update(bot, post(2, mine))
+        assert await db.get_setting("log_channel_id") == str(mine.id)
+    finally:
+        await db.close()

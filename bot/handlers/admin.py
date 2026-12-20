@@ -69,7 +69,7 @@ async def _stats_text(db: Database, config: Config) -> str:
     channel_line = (
         f"📡 Userlar kanali: ✅ ulangan (<code>{channel}</code>)"
         if channel is not None
-        else "📡 Userlar kanali: ❌ ulanmagan — botni kanalga admin qilib qo'shing"
+        else "📡 Userlar kanali: ❌ ulanmagan — botni kanalga admin qiling va kanalga /ulash deb yozing"
     )
     return (
         "🛠 <b>Admin panel</b>\n\n"
@@ -214,6 +214,41 @@ async def bot_added_to_channel(event: ChatMemberUpdated, bot: Bot, db: Database,
         "Yangi foydalanuvchilar endi shu kanalga yoziladi. Eski userlar ro'yxatini /admin → "
         "«📋 Ro'yxatni kanalga yuborish» orqali yuborishingiz mumkin.",
     )
+
+
+async def _channel_has_our_admin(bot: Bot, chat_id: int, config: Config) -> bool:
+    try:
+        admins = await bot.get_chat_administrators(chat_id)
+    except Exception as exc:
+        logger.warning("Kanal adminlarini olib bo'lmadi: %s", exc)
+        return False
+    return any(config.is_admin(a.user.id) for a in admins)
+
+
+@router.channel_post(F.text.regexp(r"^/ulash(@\w+)?\s*$"))
+async def channel_connect_command(message: Message, bot: Bot, db: Database, config: Config) -> None:
+    """Fallback: write /ulash in the channel. Works even if the bot was added while it was offline."""
+    if not await _channel_has_our_admin(bot, message.chat.id, config):
+        await message.answer("⛔️ Bu kanal adminlari orasida bot egasi yo'q, ulanmadi.")
+        return
+    await db.set_setting(LOG_CHANNEL_KEY, str(message.chat.id))
+    try:
+        await message.delete()  # keep the channel clean
+    except Exception:
+        pass
+    await message.answer(
+        "✅ <b>Kanal ulandi!</b>\nBotga yangi kirgan har bir foydalanuvchi shu yerga ma'lumotlari bilan yoziladi."
+    )
+    for admin_id in config.admin_ids:
+        try:
+            await bot.send_message(
+                admin_id,
+                f"✅ «{html.escape(message.chat.title or 'kanal')}» kanali ulandi "
+                f"(ID: <code>{message.chat.id}</code>).\n"
+                "Eski userlar uchun: /admin → «📋 Ro'yxatni kanalga yuborish».",
+            )
+        except Exception:
+            pass
 
 
 @router.callback_query(F.data == "adm:list")

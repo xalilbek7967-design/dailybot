@@ -61,6 +61,11 @@ class Config:
     # Channel for "new user" notifications; if empty it is taken from the database
     # (set automatically when an admin adds the bot to a channel as administrator)
     log_channel_id: int | None = None
+    # Performance & diagnostics (all optional, safe defaults)
+    log_timing: bool = False
+    slow_log_ms: int = 500
+    gemini_timeout_s: float = 12.0
+    gemini_total_timeout_s: float = 25.0
 
     def is_admin(self, user_id: int | None) -> bool:
         return user_id is not None and user_id in self.admin_ids
@@ -69,6 +74,26 @@ class Config:
 def parse_admin_ids(raw: str) -> frozenset[int]:
     """'123, 456' -> {123, 456}; anything that is not a number is ignored."""
     return frozenset(int(p) for p in raw.replace(";", ",").split(",") if p.strip().isdigit())
+
+
+def _parse_bool(raw: str) -> bool:
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_positive_int(raw: str, default: int) -> int:
+    raw = raw.strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else default
+
+
+def _parse_positive_float(raw: str, default: float) -> float:
+    raw = raw.strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
 
 
 def load_config() -> Config:
@@ -103,6 +128,10 @@ def load_config() -> Config:
         db_schema=os.getenv("DB_SCHEMA", "moliya").strip() or "moliya",
         admin_ids=parse_admin_ids(os.getenv("ADMIN_IDS", "")),
         log_channel_id=_parse_chat_id(os.getenv("LOG_CHANNEL_ID", "")),
+        log_timing=_parse_bool(os.getenv("LOG_TIMING", "")),
+        slow_log_ms=_parse_positive_int(os.getenv("SLOW_LOG_MS", ""), 500),
+        gemini_timeout_s=_parse_positive_float(os.getenv("GEMINI_TIMEOUT_S", ""), 12.0),
+        gemini_total_timeout_s=_parse_positive_float(os.getenv("GEMINI_TOTAL_TIMEOUT_S", ""), 25.0),
     )
 
 

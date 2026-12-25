@@ -34,10 +34,16 @@ HELP_TEXT = (
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+async def cmd_start(
+    message: Message,
+    state: FSMContext,
+    db: Database,
+    config: Config,
+    user_ensured: bool = False,
+) -> None:
     await state.clear()
     user = message.from_user
-    if user:
+    if user and not user_ensured:
         await db.ensure_user(
             user_id=user.id,
             full_name=user.full_name or "",

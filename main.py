@@ -14,8 +14,9 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_applicati
 from bot.config import Config, load_config
 from bot.db import Database
 from bot.handlers import setup_routers
-from bot.middlewares import RegisterUserMiddleware
+from bot.middlewares import RegisterUserMiddleware, TimingMiddleware
 from bot.scheduler import reminder_loop
+from bot.transcription import close_http_session
 
 
 async def _health_handler(_request: web.Request) -> web.Response:
@@ -38,9 +39,11 @@ async def _run_webhook(bot: Bot, dp: Dispatcher, config: Config) -> None:
     port = config.port or 8080
     webhook_base = config.webhook_url.rstrip("/")
     webhook_path = "/webhook"
+    allowed_updates = dp.resolve_used_update_types()
     await bot.set_webhook(
         url=f"{webhook_base}{webhook_path}",
         secret_token=config.webhook_secret,
+        allowed_updates=allowed_updates,
         drop_pending_updates=False,
     )
 
@@ -51,6 +54,7 @@ async def _run_webhook(bot: Bot, dp: Dispatcher, config: Config) -> None:
         dispatcher=dp,
         bot=bot,
         secret_token=config.webhook_secret,
+        handle_in_background=True,
     ).register(app, path=webhook_path)
     setup_application(app, dp, bot=bot)
 
@@ -98,21 +102,29 @@ async def run() -> None:
         BotCommand(command="cancel", description="Amalni bekor qilish"),
     ]
     await bot.set_my_commands(user_commands)
-    # Admins additionally see /admin in their command menu
-    for admin_id in config.admin_ids:
-        try:
-            await bot.set_my_commands(
-                [*user_commands, BotCommand(command="admin", description="🛠 Admin panel")],
-                scope=BotCommandScopeChat(chat_id=admin_id),
-            )
-        except Exception as exc:  # admin has not opened the bot yet
-            logging.warning("Admin %s uchun buyruqlar o'rnatilmadi: %s", admin_id, exc)
-    if not config.admin_ids:
+    # Admins additionally see /admin in their command menu (set concurrently)
+    if config.admin_ids:
+        admin_commands = [*user_commands, BotCommand(command="admin", description="🛠 Admin panel")]
+        admin_ids = list(config.admin_ids)
+        results = await asyncio.gather(
+            *(
+                bot.set_my_commands(admin_commands, scope=BotCommandScopeChat(chat_id=admin_id))
+                for admin_id in admin_ids
+            ),
+            return_exceptions=True,
+        )
+        for admin_id, res in zip(admin_ids, results):
+            if isinstance(res, Exception):  # admin has not opened the bot yet
+                logging.warning("Admin %s uchun buyruqlar o'rnatilmadi: %s", admin_id, res)
+    else:
         logging.warning("ADMIN_IDS bo'sh: admin panel va operator aloqasi o'chiq.")
 
     dp = Dispatcher()
     dp["db"] = db
     dp["config"] = config
+    timing = TimingMiddleware()
+    dp.message.outer_middleware(timing)
+    dp.callback_query.outer_middleware(timing)
     register_users = RegisterUserMiddleware()
     dp.message.outer_middleware(register_users)
     dp.callback_query.outer_middleware(register_users)
@@ -120,7 +132,14 @@ async def run() -> None:
 
     scheduler_task = asyncio.create_task(reminder_loop(bot, db, config.tz))
     health_runner: web.AppRunner | None = None
-    logging.info("Bot ishga tushdi (Timezone: %s)", config.timezone_name)
+    logging.info(
+        "Bot ishga tushdi (Timezone: %s, LOG_TIMING=%s, SLOW_LOG_MS=%d, GEMINI_TIMEOUT_S=%.1f/%.1f)",
+        config.timezone_name,
+        config.log_timing,
+        config.slow_log_ms,
+        config.gemini_timeout_s,
+        config.gemini_total_timeout_s,
+    )
     try:
         if config.webhook_url:
             await _run_webhook(bot, dp, config)
@@ -128,7 +147,7 @@ async def run() -> None:
             await bot.delete_webhook(drop_pending_updates=False)
             if config.port:
                 health_runner = await _start_health_server(config.port)
-            await dp.start_polling(bot)
+            await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         scheduler_task.cancel()
         try:
@@ -137,6 +156,7 @@ async def run() -> None:
             pass
         if health_runner is not None:
             await health_runner.cleanup()
+        await close_http_session()
         await bot.session.close()
         await db.close()
 

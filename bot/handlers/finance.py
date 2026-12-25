@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import html
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, StateFilter
@@ -13,7 +14,7 @@ from aiogram.types import (
 )
 
 from bot.config import Config, EXPENSE_CATEGORIES, INCOME_CATEGORIES
-from bot.db import BalanceSummary, Database
+from bot.db import BalanceSummary, Database, summarize_transactions
 from bot.excel_export import build_finance_excel
 from bot.keyboards import (
     BTN_BALANCE,
@@ -30,7 +31,7 @@ from bot.keyboards import (
 )
 from bot.nlp import ParsedTransactionItem, classify_category, parse_natural_plan, parse_natural_transactions
 from bot.states import FinanceForm
-from bot.utils import format_money, local_now, parse_amount, period_bounds
+from bot.utils import chat_action_keepalive, format_money, local_now, parse_amount, period_bounds
 from bot.voice import analyze_telegram_voice
 
 router = Router()
@@ -165,8 +166,8 @@ async def receive_smart_finance_entry(
     if message.voice or message.audio:
         file_id = message.voice.file_id if message.voice else message.audio.file_id
         ext = "voice.ogg" if message.voice else "audio.mp3"
-        await bot.send_chat_action(message.chat.id, "typing")
-        result = await analyze_telegram_voice(bot, file_id, ext, config, forced_tx_type=forced_type)
+        async with chat_action_keepalive(bot, message.chat.id, "typing"):
+            result = await analyze_telegram_voice(bot, file_id, ext, config, forced_tx_type=forced_type)
         if not result:
             await message.answer(
                 "❗️ Ovozli xabarni matnga o'girib bo'lmadi. Iltimos, aniqroq gapiring yoki yozib yuboring."
@@ -400,7 +401,12 @@ async def cb_flip_tx_type(callback: CallbackQuery, db: Database, config: Config)
         return
     next_type = "expense" if target.tx_type == "income" else "income"
     new_cat = classify_category(next_type, target.note)
-    flipped = await db.flip_transaction_type(callback.from_user.id, tx_id, new_category=new_cat)
+    flipped = await db.flip_transaction_type(
+        callback.from_user.id,
+        tx_id,
+        new_category=new_cat,
+        current_type=target.tx_type,
+    )
     if not flipped:
         await callback.answer("O'zgartirib bo'lmadi.", show_alert=True)
         return
@@ -459,23 +465,32 @@ async def ask_excel_period(message: Message, state: FSMContext) -> None:
 
 
 @router.callback_query(F.data.startswith("excel:"))
-async def send_excel_report(callback: CallbackQuery, db: Database, config: Config) -> None:
+async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, config: Config) -> None:
     period_key = callback.data.split(":", 1)[1]
     now = local_now(config.tz)
     start_iso, end_iso, period_label = period_bounds(period_key, now.date())
     user_id = callback.from_user.id
 
-    summary = await db.get_balance_summary(user_id, start_iso, end_iso)
-    transactions = await db.get_transactions(user_id, start_iso, end_iso)
-    plans = await db.get_plans(user_id, start_date=start_iso, end_date=end_iso)
+    if callback.message:
+        try:
+            await bot.send_chat_action(callback.message.chat.id, "upload_document")
+        except Exception:
+            pass
+
+    transactions, plans = await asyncio.gather(
+        db.get_transactions(user_id, start_iso, end_iso),
+        db.get_plans(user_id, start_date=start_iso, end_date=end_iso),
+    )
+    summary = summarize_transactions(transactions)
 
     user_label = callback.from_user.full_name or callback.from_user.username or str(user_id)
-    excel_io = build_finance_excel(
-        user_label=user_label,
-        period_label=period_label,
-        summary=summary,
-        transactions=transactions,
-        plans=plans,
+    excel_io = await asyncio.to_thread(
+        build_finance_excel,
+        user_label,
+        period_label,
+        summary,
+        transactions,
+        plans,
     )
 
     filename = f"moliya_hisobot_{period_key}_{now.strftime('%Y%m%d_%H%M')}.xlsx"
@@ -516,7 +531,7 @@ async def freeform_text_handler(message: Message, db: Database, config: Config) 
     # Save non-finance freeform text directly as smart categorized plan with 30-min reminder
     now = local_now(config.tz)
     parsed_plan = parse_natural_plan(message.text, now)
-    plan_id = await db.add_plan(
+    plan = await db.add_plan_returning(
         user_id=message.from_user.id,
         plan_date=parsed_plan.plan_date,
         kind="text",
@@ -528,12 +543,10 @@ async def freeform_text_handler(message: Message, db: Database, config: Config) 
         event_time=parsed_plan.event_time,
         remind_at=parsed_plan.remind_at,
     )
-    plan = await db.get_plan(message.from_user.id, plan_id)
-    if plan:
-        from bot.handlers.plans import _format_plan_text
-        from bot.keyboards import plan_item_keyboard
+    from bot.handlers.plans import _format_plan_text
+    from bot.keyboards import plan_item_keyboard
 
-        await message.answer(
-            "📝 <b>Reja avtomatik saqlandi!</b>\n" + _format_plan_text(plan),
-            reply_markup=plan_item_keyboard(plan),
-        )
+    await message.answer(
+        "📝 <b>Reja avtomatik saqlandi!</b>\n" + _format_plan_text(plan),
+        reply_markup=plan_item_keyboard(plan),
+    )

@@ -1,13 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Sequence
 
 import aiosqlite
 
 DEFAULT_PLAN_CATEGORY = "📌 Shaxsiy / Boshqa"
+
+
+def _next_day_iso(iso_date: str) -> str:
+    """Convert 'YYYY-MM-DD' to the following day so range checks can use indexed `<`."""
+    try:
+        return (date.fromisoformat(iso_date) + timedelta(days=1)).isoformat()
+    except ValueError:
+        return f"{iso_date}\uffff"
+
 
 _SQLITE_SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -18,6 +29,9 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_users_created_at
+    ON users (created_at);
 
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -31,6 +45,9 @@ CREATE TABLE IF NOT EXISTS transactions (
 
 CREATE INDEX IF NOT EXISTS idx_tx_user_date
     ON transactions (user_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_tx_created_at
+    ON transactions (created_at);
 
 CREATE TABLE IF NOT EXISTS daily_plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,6 +71,12 @@ CREATE INDEX IF NOT EXISTS idx_plans_user_date
 CREATE INDEX IF NOT EXISTS idx_plans_reminders
     ON daily_plans (reminded, remind_at);
 
+CREATE INDEX IF NOT EXISTS idx_plans_due
+    ON daily_plans (reminded, is_done, remind_at);
+
+CREATE INDEX IF NOT EXISTS idx_plans_created_at
+    ON daily_plans (created_at);
+
 CREATE TABLE IF NOT EXISTS bot_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -69,6 +92,9 @@ CREATE TABLE IF NOT EXISTS {s}.users (
     created_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_users_created_at
+    ON {s}.users (created_at);
+
 CREATE TABLE IF NOT EXISTS {s}.transactions (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL,
@@ -81,6 +107,9 @@ CREATE TABLE IF NOT EXISTS {s}.transactions (
 
 CREATE INDEX IF NOT EXISTS idx_tx_user_date
     ON {s}.transactions (user_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_tx_created_at
+    ON {s}.transactions (created_at);
 
 CREATE TABLE IF NOT EXISTS {s}.daily_plans (
     id BIGSERIAL PRIMARY KEY,
@@ -103,6 +132,12 @@ CREATE INDEX IF NOT EXISTS idx_plans_user_date
 
 CREATE INDEX IF NOT EXISTS idx_plans_reminders
     ON {s}.daily_plans (reminded, remind_at);
+
+CREATE INDEX IF NOT EXISTS idx_plans_due
+    ON {s}.daily_plans (reminded, is_done, remind_at);
+
+CREATE INDEX IF NOT EXISTS idx_plans_created_at
+    ON {s}.daily_plans (created_at);
 
 CREATE TABLE IF NOT EXISTS {s}.bot_settings (
     key TEXT PRIMARY KEY,
@@ -150,52 +185,137 @@ class BalanceSummary:
     expense_by_category: list[tuple[str, float]]
 
 
+def summarize_transactions(transactions: Sequence[Transaction]) -> BalanceSummary:
+    """Compute BalanceSummary in memory from already-fetched transactions (zero DB queries)."""
+    income_totals: dict[str, float] = {}
+    expense_totals: dict[str, float] = {}
+    total_income = 0.0
+    total_expense = 0.0
+    for tx in transactions:
+        if tx.tx_type == "income":
+            total_income += tx.amount
+            income_totals[tx.category] = income_totals.get(tx.category, 0.0) + tx.amount
+        else:
+            total_expense += tx.amount
+            expense_totals[tx.category] = expense_totals.get(tx.category, 0.0) + tx.amount
+    return BalanceSummary(
+        total_income=total_income,
+        total_expense=total_expense,
+        balance=total_income - total_expense,
+        income_by_category=sorted(income_totals.items(), key=lambda x: x[1], reverse=True),
+        expense_by_category=sorted(expense_totals.items(), key=lambda x: x[1], reverse=True),
+    )
+
+
 class _SqliteBackend:
+    """Persistent aiosqlite connection in WAL mode (avoids opening a thread/FD per query)."""
+
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
+        self._conn: aiosqlite.Connection | None = None
+        self._lock = asyncio.Lock()
 
     async def init(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.executescript(_SQLITE_SCHEMA)
-            # Migrate existing databases missing new daily_plans columns
-            cursor = await db.execute("PRAGMA table_info(daily_plans)")
-            cols = {row[1] for row in await cursor.fetchall()}
-            if "category" not in cols:
-                await db.execute(
-                    "ALTER TABLE daily_plans ADD COLUMN category TEXT NOT NULL DEFAULT '📌 Shaxsiy / Boshqa'"
-                )
-            if "event_time" not in cols:
-                await db.execute("ALTER TABLE daily_plans ADD COLUMN event_time TEXT")
-            await db.commit()
+        conn = await aiosqlite.connect(self.db_path, timeout=5.0)
+        try:
+            await conn.execute("PRAGMA journal_mode = WAL;")
+            await conn.execute("PRAGMA synchronous = NORMAL;")
+            await conn.execute("PRAGMA busy_timeout = 5000;")
+            await conn.execute("PRAGMA cache_size = -16000;")
+            await conn.execute("PRAGMA temp_store = MEMORY;")
+            await conn.execute("PRAGMA foreign_keys = ON;")
+            # Migrate existing databases missing new daily_plans columns BEFORE creating indexes on them
+            cursor = await conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='daily_plans'")
+            has_plans = await cursor.fetchone() is not None
+            if has_plans:
+                cursor = await conn.execute("PRAGMA table_info(daily_plans)")
+                cols = {row[1] for row in await cursor.fetchall()}
+                if "category" not in cols:
+                    await conn.execute(
+                        "ALTER TABLE daily_plans ADD COLUMN category TEXT NOT NULL DEFAULT '📌 Shaxsiy / Boshqa'"
+                    )
+                if "event_time" not in cols:
+                    await conn.execute("ALTER TABLE daily_plans ADD COLUMN event_time TEXT")
+            await conn.executescript(_SQLITE_SCHEMA)
+            await conn.commit()
+        except Exception:
+            await conn.close()
+            raise
+        self._conn = conn
+
+    async def _require_conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            await self.init()
+        assert self._conn is not None
+        return self._conn
 
     async def close(self) -> None:
-        return None
+        async with self._lock:
+            if self._conn is not None:
+                await self._conn.close()
+                self._conn = None
 
     async def fetchall(self, query: str, params: Sequence[Any] = ()) -> list[tuple]:
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(query, tuple(params))
-            return [tuple(r) for r in await cursor.fetchall()]
+        async with self._lock:
+            conn = await self._require_conn()
+            async with conn.execute(query, tuple(params)) as cursor:
+                return [tuple(r) for r in await cursor.fetchall()]
 
     async def fetchone(self, query: str, params: Sequence[Any] = ()) -> tuple | None:
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(query, tuple(params))
-            row = await cursor.fetchone()
-            return tuple(row) if row else None
+        async with self._lock:
+            conn = await self._require_conn()
+            async with conn.execute(query, tuple(params)) as cursor:
+                row = await cursor.fetchone()
+                return tuple(row) if row else None
 
     async def execute(self, query: str, params: Sequence[Any] = ()) -> int:
         """Run a write statement and return the affected row count."""
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(query, tuple(params))
-            await db.commit()
-            return cursor.rowcount
+        async with self._lock:
+            conn = await self._require_conn()
+            async with conn.execute(query, tuple(params)) as cursor:
+                rowcount = cursor.rowcount
+            await conn.commit()
+            return rowcount
 
     async def insert(self, query: str, params: Sequence[Any] = ()) -> int:
         """Run an INSERT and return the new row ID."""
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(query, tuple(params))
-            await db.commit()
-            return int(cursor.lastrowid)
+        async with self._lock:
+            conn = await self._require_conn()
+            async with conn.execute(query, tuple(params)) as cursor:
+                last_id = int(cursor.lastrowid)
+            await conn.commit()
+            return last_id
+
+    async def ensure_user(
+        self,
+        user_id: int,
+        full_name: str,
+        username: str,
+        created_at: str,
+    ) -> bool:
+        """Atomic upsert inside the SQLite lock; skips write if metadata is unchanged."""
+        async with self._lock:
+            conn = await self._require_conn()
+            async with conn.execute(
+                "SELECT full_name, username FROM users WHERE user_id = ?",
+                (user_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                await conn.execute(
+                    "INSERT INTO users (user_id, full_name, username, created_at) VALUES (?, ?, ?, ?)",
+                    (user_id, full_name, username, created_at),
+                )
+                await conn.commit()
+                return True
+            if (row[0] or "") != full_name or (row[1] or "") != username:
+                await conn.execute(
+                    "UPDATE users SET full_name = ?, username = ? WHERE user_id = ?",
+                    (full_name, username, user_id),
+                )
+                await conn.commit()
+            return False
 
 
 class _PostgresBackend:
@@ -255,6 +375,32 @@ class _PostgresBackend:
         value = await self.pool.fetchval(self._sql(query) + " RETURNING id", *params)
         return int(value)
 
+    async def ensure_user(
+        self,
+        user_id: int,
+        full_name: str,
+        username: str,
+        created_at: str,
+    ) -> bool:
+        """Single atomic round-trip upsert; xmax = 0 is true only on INSERT."""
+        is_new = await self.pool.fetchval(
+            self._sql(
+                """
+                INSERT INTO users (user_id, full_name, username, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    full_name = excluded.full_name,
+                    username = excluded.username
+                RETURNING (xmax = 0)
+                """
+            ),
+            user_id,
+            full_name,
+            username,
+            created_at,
+        )
+        return bool(is_new)
+
 
 class Database:
     """Async data access layer for finances and daily plans (SQLite locally, PostgreSQL on server)."""
@@ -267,6 +413,7 @@ class Database:
     ) -> None:
         self.db_path = db_path
         self.is_postgres = bool(database_url)
+        self._settings_cache: dict[str, str | None] = {}
         self._b: _SqliteBackend | _PostgresBackend = (
             _PostgresBackend(database_url, schema) if database_url else _SqliteBackend(db_path)
         )
@@ -286,22 +433,15 @@ class Database:
         created_at: str,
     ) -> bool:
         """Insert or update user metadata. Returns True if the user is new."""
-        existed = await self._b.fetchone("SELECT 1 FROM users WHERE user_id = ?", (user_id,))
-        await self._b.execute(
-            """
-            INSERT INTO users (user_id, full_name, username, created_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                full_name = excluded.full_name,
-                username = excluded.username
-            """,
-            (user_id, full_name, username, created_at),
-        )
-        return existed is None
+        return await self._b.ensure_user(user_id, full_name, username, created_at)
 
     async def get_setting(self, key: str) -> str | None:
+        if key in self._settings_cache:
+            return self._settings_cache[key]
         row = await self._b.fetchone("SELECT value FROM bot_settings WHERE key = ?", (key,))
-        return str(row[0]) if row else None
+        val = str(row[0]) if row else None
+        self._settings_cache[key] = val
+        return val
 
     async def set_setting(self, key: str, value: str) -> None:
         await self._b.execute(
@@ -311,6 +451,7 @@ class Database:
             """,
             (key, value),
         )
+        self._settings_cache[key] = value
 
     async def get_all_users(self) -> list[tuple[int, str, str, str]]:
         """(user_id, full_name, username, created_at), oldest first."""
@@ -351,11 +492,11 @@ class Database:
         )
         params: list[object] = [user_id]
         if start_date:
-            query += " AND substr(created_at, 1, 10) >= ?"
+            query += " AND created_at >= ?"
             params.append(start_date)
         if end_date:
-            query += " AND substr(created_at, 1, 10) <= ?"
-            params.append(end_date)
+            query += " AND created_at < ?"
+            params.append(_next_day_iso(end_date))
         query += " ORDER BY created_at DESC, id DESC"
         if limit is not None:
             query += " LIMIT ?"
@@ -389,26 +530,34 @@ class Database:
         )
         return count > 0
 
-    async def flip_transaction_type(self, user_id: int, tx_id: int, new_category: str | None = None) -> str | None:
+    async def flip_transaction_type(
+        self,
+        user_id: int,
+        tx_id: int,
+        new_category: str | None = None,
+        current_type: str | None = None,
+    ) -> str | None:
         """Flip a transaction between 'income' and 'expense' and return the new type."""
-        row = await self._b.fetchone(
-            "SELECT tx_type FROM transactions WHERE id = ? AND user_id = ?",
-            (tx_id, user_id),
-        )
-        if not row:
-            return None
-        new_type = "expense" if row[0] == "income" else "income"
+        if current_type is None:
+            row = await self._b.fetchone(
+                "SELECT tx_type FROM transactions WHERE id = ? AND user_id = ?",
+                (tx_id, user_id),
+            )
+            if not row:
+                return None
+            current_type = str(row[0])
+        new_type = "expense" if current_type == "income" else "income"
         if new_category is not None:
-            await self._b.execute(
+            count = await self._b.execute(
                 "UPDATE transactions SET tx_type = ?, category = ? WHERE id = ? AND user_id = ?",
                 (new_type, new_category, tx_id, user_id),
             )
         else:
-            await self._b.execute(
+            count = await self._b.execute(
                 "UPDATE transactions SET tx_type = ? WHERE id = ? AND user_id = ?",
                 (new_type, tx_id, user_id),
             )
-        return new_type
+        return new_type if count > 0 else None
 
     async def get_balance_summary(
         self,
@@ -416,27 +565,15 @@ class Database:
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> BalanceSummary:
-        """Compute total income, expense, net balance, and category totals."""
+        """Compute total income, expense, net balance, and category totals in 1 indexed query."""
         where = "WHERE user_id = ?"
         params: list[object] = [user_id]
         if start_date:
-            where += " AND substr(created_at, 1, 10) >= ?"
+            where += " AND created_at >= ?"
             params.append(start_date)
         if end_date:
-            where += " AND substr(created_at, 1, 10) <= ?"
-            params.append(end_date)
-
-        totals = await self._b.fetchone(
-            f"""
-            SELECT
-                COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount ELSE 0 END), 0)
-            FROM transactions
-            {where}
-            """,
-            params,
-        )
-        total_income, total_expense = totals if totals else (0, 0)
+            where += " AND created_at < ?"
+            params.append(_next_day_iso(end_date))
 
         cat_rows = await self._b.fetchall(
             f"""
@@ -451,20 +588,65 @@ class Database:
 
         income_cats: list[tuple[str, float]] = []
         expense_cats: list[tuple[str, float]] = []
+        total_income_f = 0.0
+        total_expense_f = 0.0
         for tx_type, category, total in cat_rows:
+            amount_f = float(total)
             if tx_type == "income":
-                income_cats.append((category, float(total)))
+                income_cats.append((category, amount_f))
+                total_income_f += amount_f
             else:
-                expense_cats.append((category, float(total)))
+                expense_cats.append((category, amount_f))
+                total_expense_f += amount_f
 
-        total_income_f = float(total_income)
-        total_expense_f = float(total_expense)
         return BalanceSummary(
             total_income=total_income_f,
             total_expense=total_expense_f,
             balance=total_income_f - total_expense_f,
             income_by_category=income_cats,
             expense_by_category=expense_cats,
+        )
+
+    async def add_plan_returning(
+        self,
+        user_id: int,
+        plan_date: str,
+        kind: str,
+        created_at: str,
+        category: str = DEFAULT_PLAN_CATEGORY,
+        text_content: str = "",
+        transcript: str = "",
+        telegram_file_id: str | None = None,
+        event_time: str | None = None,
+        remind_at: str | None = None,
+    ) -> DailyPlan:
+        """Create a daily plan and return the DailyPlan object without an extra SELECT."""
+        plan_id = await self.add_plan(
+            user_id=user_id,
+            plan_date=plan_date,
+            kind=kind,
+            created_at=created_at,
+            category=category,
+            text_content=text_content,
+            transcript=transcript,
+            telegram_file_id=telegram_file_id,
+            event_time=event_time,
+            remind_at=remind_at,
+        )
+        return DailyPlan(
+            id=plan_id,
+            user_id=user_id,
+            plan_date=plan_date,
+            kind=kind,
+            category=category,
+            text_content=text_content,
+            transcript=transcript,
+            telegram_file_id=telegram_file_id,
+            event_time=event_time,
+            remind_at=remind_at,
+            reminded=False,
+            is_done=False,
+            created_at=created_at,
         )
 
     async def add_plan(
@@ -621,29 +803,44 @@ class Database:
     # ---------- Admin ----------
 
     async def get_user_stats(self, today_iso: str, week_ago_iso: str) -> dict[str, int]:
-        """User counts for the admin panel (dates as 'YYYY-MM-DD')."""
-
-        async def _one(query: str, params: Sequence[Any] = ()) -> int:
-            row = await self._b.fetchone(query, params)
-            return int(row[0]) if row and row[0] is not None else 0
-
-        return {
-            "total": await _one("SELECT COUNT(*) FROM users"),
-            "new_today": await _one("SELECT COUNT(*) FROM users WHERE created_at >= ?", (today_iso,)),
-            "new_week": await _one("SELECT COUNT(*) FROM users WHERE created_at >= ?", (week_ago_iso,)),
-            "active_week": await _one(
-                """
-                SELECT COUNT(*) FROM (
+        """User counts for the admin panel in a single SQL query (dates as 'YYYY-MM-DD')."""
+        row = await self._b.fetchone(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM users),
+                (SELECT COUNT(*) FROM users WHERE created_at >= ?),
+                (SELECT COUNT(*) FROM users WHERE created_at >= ?),
+                (SELECT COUNT(*) FROM (
                     SELECT user_id FROM transactions WHERE created_at >= ?
                     UNION
                     SELECT user_id FROM daily_plans WHERE created_at >= ?
-                ) AS active_users
-                """,
-                (week_ago_iso, week_ago_iso),
-            ),
-            "transactions": await _one("SELECT COUNT(*) FROM transactions"),
-            "plans": await _one("SELECT COUNT(*) FROM daily_plans"),
+                ) AS active_users),
+                (SELECT COUNT(*) FROM transactions),
+                (SELECT COUNT(*) FROM daily_plans)
+            """,
+            (today_iso, week_ago_iso, week_ago_iso, week_ago_iso),
+        )
+        if not row:
+            return {
+                "total": 0,
+                "new_today": 0,
+                "new_week": 0,
+                "active_week": 0,
+                "transactions": 0,
+                "plans": 0,
+            }
+        return {
+            "total": int(row[0] or 0),
+            "new_today": int(row[1] or 0),
+            "new_week": int(row[2] or 0),
+            "active_week": int(row[3] or 0),
+            "transactions": int(row[4] or 0),
+            "plans": int(row[5] or 0),
         }
+
+    async def get_user_count(self) -> int:
+        row = await self._b.fetchone("SELECT COUNT(*) FROM users")
+        return int(row[0]) if row and row[0] is not None else 0
 
     async def get_all_user_ids(self) -> list[int]:
         rows = await self._b.fetchall("SELECT user_id FROM users ORDER BY created_at ASC")

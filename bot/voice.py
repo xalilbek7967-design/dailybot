@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 
 from aiogram import Bot
@@ -16,7 +17,7 @@ from aiogram import Bot
 from bot.config import EXPENSE_CATEGORIES, INCOME_CATEGORIES, Config
 from bot.db import DEFAULT_PLAN_CATEGORY
 from bot.nlp import PLAN_KEYWORDS, ParsedTransactionItem, classify_category, parse_natural_transactions
-from bot.transcription import download_telegram_file, gemini_generate, transcribe_audio_bytes
+from bot.transcription import audio_mime_type, download_telegram_file, gemini_generate, transcribe_audio_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,8 @@ async def understand_voice(
     api_key: str,
     mime_type: str = "audio/ogg",
     forced_tx_type: str | None = None,
+    timeout_s: float = 12.0,
+    total_timeout_s: float = 25.0,
 ) -> VoiceResult | None:
     forced = ""
     if forced_tx_type:
@@ -148,7 +151,12 @@ async def understand_voice(
         },
     }
     try:
-        text = await gemini_generate(payload, api_key)
+        text = await gemini_generate(
+            payload,
+            api_key,
+            timeout_s=timeout_s,
+            total_timeout_s=total_timeout_s,
+        )
         if not text:
             return None
         return parse_gemini_answer(json.loads(text), forced_tx_type)
@@ -165,6 +173,7 @@ async def analyze_telegram_voice(
     forced_tx_type: str | None = None,
 ) -> VoiceResult | None:
     """Gemini understanding first; otherwise plain speech-to-text + rule-based parser."""
+    t_start = time.perf_counter()
     try:
         audio = await download_telegram_file(bot, file_id)
     except Exception as exc:
@@ -172,15 +181,40 @@ async def analyze_telegram_voice(
         return None
     if not audio:
         return None
+    dl_ms = (time.perf_counter() - t_start) * 1000
 
-    mime = "audio/mpeg" if filename.endswith(".mp3") else "audio/ogg"
+    mime = audio_mime_type(filename)
+    gemini_ms = 0.0
     if config.gemini_api_key:
-        result = await understand_voice(audio, config.gemini_api_key, mime, forced_tx_type)
+        t_gem = time.perf_counter()
+        result = await understand_voice(
+            audio,
+            config.gemini_api_key,
+            mime,
+            forced_tx_type,
+            timeout_s=config.gemini_timeout_s,
+            total_timeout_s=config.gemini_total_timeout_s,
+        )
+        gemini_ms = (time.perf_counter() - t_gem) * 1000
         if result:
+            total_ms = (time.perf_counter() - t_start) * 1000
+            if config.log_timing or total_ms >= config.slow_log_ms:
+                logger.info(
+                    "TIMING voice[gemini] download=%.0fms gemini=%.0fms total=%.0fms bytes=%d",
+                    dl_ms, gemini_ms, total_ms, len(audio),
+                )
             return result
 
     # Gemini already failed above, so go straight to Whisper / free Google STT
+    t_stt = time.perf_counter()
     text = await transcribe_audio_bytes(audio, filename, config.openai_api_key, None)
+    stt_ms = (time.perf_counter() - t_stt) * 1000
+    total_ms = (time.perf_counter() - t_start) * 1000
+    if config.log_timing or total_ms >= config.slow_log_ms:
+        logger.info(
+            "TIMING voice[fallback] download=%.0fms gemini=%.0fms stt=%.0fms total=%.0fms bytes=%d",
+            dl_ms, gemini_ms, stt_ms, total_ms, len(audio),
+        )
     if not text:
         return None
     items = parse_natural_transactions(text, forced_tx_type=forced_tx_type)

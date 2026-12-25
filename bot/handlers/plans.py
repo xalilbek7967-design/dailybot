@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import logging
 from dataclasses import replace
 from datetime import timedelta
 
@@ -24,9 +25,10 @@ from bot.keyboards import (
 from bot.nlp import parse_natural_plan
 from bot.states import PlanForm, ReminderEditForm
 from bot.transcription import transcribe_telegram_audio
-from bot.utils import local_now, parse_reminder_time
+from bot.utils import chat_action_keepalive, local_now, parse_reminder_time
 from bot.voice import analyze_telegram_voice
 
+logger = logging.getLogger(__name__)
 router = Router()
 
 
@@ -97,10 +99,10 @@ async def show_today_plans(message: Message, state: FSMContext, db: Database, co
 
 @router.callback_query(F.data.startswith("pview:"))
 async def cb_view_plans(callback: CallbackQuery, db: Database, config: Config) -> None:
+    await callback.answer()
     filter_key = callback.data.split(":", 1)[1]
     if callback.message:
         await _send_plans_list(callback.message, db, callback.from_user.id, config, filter_key)
-    await callback.answer()
 
 
 @router.message(Command("reja"))
@@ -154,16 +156,30 @@ async def receive_plan_content(
         kind = "voice"
         file_id = message.voice.file_id
         text_content = (message.caption or "").strip()[:500]
-        transcript = await transcribe_telegram_audio(
-            bot, file_id, config.openai_api_key, "voice.ogg", gemini_api_key=config.gemini_api_key
-        )
+        async with chat_action_keepalive(bot, message.chat.id, "typing"):
+            transcript = await transcribe_telegram_audio(
+                bot,
+                file_id,
+                config.openai_api_key,
+                "voice.ogg",
+                gemini_api_key=config.gemini_api_key,
+                gemini_timeout_s=config.gemini_timeout_s,
+                gemini_total_timeout_s=config.gemini_total_timeout_s,
+            )
     elif message.audio:
         kind = "audio"
         file_id = message.audio.file_id
         text_content = (message.caption or message.audio.title or "").strip()[:500]
-        transcript = await transcribe_telegram_audio(
-            bot, file_id, config.openai_api_key, "audio.mp3", gemini_api_key=config.gemini_api_key
-        )
+        async with chat_action_keepalive(bot, message.chat.id, "typing"):
+            transcript = await transcribe_telegram_audio(
+                bot,
+                file_id,
+                config.openai_api_key,
+                "audio.mp3",
+                gemini_api_key=config.gemini_api_key,
+                gemini_timeout_s=config.gemini_timeout_s,
+                gemini_total_timeout_s=config.gemini_total_timeout_s,
+            )
     elif message.text:
         kind = "text"
         text_content = message.text.strip()[:1000]
@@ -173,7 +189,7 @@ async def receive_plan_content(
 
     # If time/reminder was automatically detected, save immediately in 1 step!
     if parsed.event_time:
-        plan_id = await db.add_plan(
+        plan = await db.add_plan_returning(
             user_id=message.from_user.id,
             plan_date=parsed.plan_date,
             kind=kind,
@@ -186,10 +202,8 @@ async def receive_plan_content(
             remind_at=parsed.remind_at,
         )
         await state.clear()
-        plan = await db.get_plan(message.from_user.id, plan_id)
         await message.answer("✅ Reja avtomatik saqlandi!", reply_markup=main_menu_keyboard())
-        if plan:
-            await message.answer(_format_plan_text(plan), reply_markup=plan_item_keyboard(plan))
+        await message.answer(_format_plan_text(plan), reply_markup=plan_item_keyboard(plan))
         return
 
     # Otherwise ask optional reminder time
@@ -234,7 +248,7 @@ async def receive_plan_reminder(
         remind_at = parsed_dt.strftime("%Y-%m-%d %H:%M")
 
     data = await state.get_data()
-    plan_id = await db.add_plan(
+    plan = await db.add_plan_returning(
         user_id=message.from_user.id,
         plan_date=data["plan_date"],
         kind=data["kind"],
@@ -247,10 +261,8 @@ async def receive_plan_reminder(
         remind_at=remind_at,
     )
     await state.clear()
-    plan = await db.get_plan(message.from_user.id, plan_id)
     await message.answer("✅ Kunlik reja saqlandi!", reply_markup=main_menu_keyboard())
-    if plan:
-        await message.answer(_format_plan_text(plan), reply_markup=plan_item_keyboard(plan))
+    await message.answer(_format_plan_text(plan), reply_markup=plan_item_keyboard(plan))
 
 
 @router.message(StateFilter(None), F.voice | F.audio)
@@ -274,8 +286,8 @@ async def smart_voice_or_audio_handler(
         text_content = (message.caption or message.audio.title or "").strip()[:500]
         filename = "audio.mp3"
 
-    await bot.send_chat_action(message.chat.id, "typing")
-    result = await analyze_telegram_voice(bot, file_id, filename, config)
+    async with chat_action_keepalive(bot, message.chat.id, "typing"):
+        result = await analyze_telegram_voice(bot, file_id, filename, config)
     transcript = result.transcript if result else ""
 
     if result and result.items:
@@ -294,7 +306,7 @@ async def smart_voice_or_audio_handler(
     parsed_plan = parse_natural_plan(combined_text, now)
     if result and result.plan_category:
         parsed_plan = replace(parsed_plan, category=result.plan_category)
-    plan_id = await db.add_plan(
+    plan = await db.add_plan_returning(
         user_id=message.from_user.id,
         plan_date=parsed_plan.plan_date,
         kind=kind,
@@ -306,12 +318,10 @@ async def smart_voice_or_audio_handler(
         event_time=parsed_plan.event_time,
         remind_at=parsed_plan.remind_at,
     )
-    plan = await db.get_plan(message.from_user.id, plan_id)
-    if plan:
-        await message.answer(
-            "🎙 <b>Ovozli xabar avtomatik reja sifatida saqlandi!</b>\n\n" + _format_plan_text(plan),
-            reply_markup=plan_item_keyboard(plan),
-        )
+    await message.answer(
+        "🎙 <b>Ovozli xabar avtomatik reja sifatida saqlandi!</b>\n\n" + _format_plan_text(plan),
+        reply_markup=plan_item_keyboard(plan),
+    )
 
 
 @router.callback_query(F.data.startswith("ptoggle:"))
@@ -335,8 +345,8 @@ async def cb_toggle_plan(callback: CallbackQuery, db: Database) -> None:
                     caption=_format_plan_text(plan)[:1024],
                     reply_markup=plan_item_keyboard(plan),
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Plan %s xabari yangilanmadi: %s", plan_id, exc)
     await callback.answer("✅ Bajarildi!" if new_state else "⏳ Kutilmoqda holatiga qaytarildi")
 
 

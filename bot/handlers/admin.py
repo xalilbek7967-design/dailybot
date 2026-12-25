@@ -125,7 +125,7 @@ async def receive_broadcast(message: Message, state: FSMContext, db: Database, c
     if not config.is_admin(message.from_user.id):
         await state.clear()
         return
-    total = len(await db.get_all_user_ids())
+    total = await db.get_user_count()
     await state.set_state(AdminForm.confirm_broadcast)
     await state.update_data(bc_chat=message.chat.id, bc_msg=message.message_id)
     await message.answer(
@@ -274,13 +274,18 @@ async def cb_admin_user_list(callback: CallbackQuery, bot: Bot, db: Database, co
 
 
 async def _notify_admins(bot: Bot, config: Config, text: str, user_id: int) -> int:
+    admin_ids = list(config.admin_ids)
+    markup = _reply_button(user_id)
+    results = await asyncio.gather(
+        *(bot.send_message(admin_id, text, reply_markup=markup) for admin_id in admin_ids),
+        return_exceptions=True,
+    )
     delivered = 0
-    for admin_id in config.admin_ids:
-        try:
-            await bot.send_message(admin_id, text, reply_markup=_reply_button(user_id))
+    for admin_id, res in zip(admin_ids, results):
+        if isinstance(res, Exception):
+            logger.warning("Adminga (%s) xabar yetmadi: %s", admin_id, res)
+        else:
             delivered += 1
-        except Exception as exc:
-            logger.warning("Adminga (%s) xabar yetmadi: %s", admin_id, exc)
     return delivered
 
 
@@ -315,26 +320,32 @@ async def cb_support_start(callback: CallbackQuery, state: FSMContext, bot: Bot,
 async def support_user_message(message: Message, bot: Bot, config: Config) -> None:
     u = message.from_user
     header = "💬 <b>Murojaat</b>\n" + _user_label(u.full_name, u.username or "", u.id)
+    markup = _reply_button(u.id)
+
+    async def _forward(admin_id: int) -> None:
+        if message.text:
+            await bot.send_message(
+                admin_id,
+                f"{header}\n\n{html.escape(message.text)}",
+                reply_markup=markup,
+            )
+        else:
+            await bot.send_message(admin_id, header)
+            await bot.copy_message(
+                chat_id=admin_id,
+                from_chat_id=message.chat.id,
+                message_id=message.message_id,
+                reply_markup=markup,
+            )
+
+    admin_ids = list(config.admin_ids)
+    results = await asyncio.gather(*(_forward(aid) for aid in admin_ids), return_exceptions=True)
     delivered = 0
-    for admin_id in config.admin_ids:
-        try:
-            if message.text:
-                await bot.send_message(
-                    admin_id,
-                    f"{header}\n\n{html.escape(message.text)}",
-                    reply_markup=_reply_button(u.id),
-                )
-            else:
-                await bot.send_message(admin_id, header)
-                await bot.copy_message(
-                    chat_id=admin_id,
-                    from_chat_id=message.chat.id,
-                    message_id=message.message_id,
-                    reply_markup=_reply_button(u.id),
-                )
+    for admin_id, res in zip(admin_ids, results):
+        if isinstance(res, Exception):
+            logger.warning("Murojaat adminga (%s) yetmadi: %s", admin_id, res)
+        else:
             delivered += 1
-        except Exception as exc:
-            logger.warning("Murojaat adminga (%s) yetmadi: %s", admin_id, exc)
     if delivered:
         await message.answer("✅ Operatorga yuborildi. Javobni shu yerda olasiz.")
     else:

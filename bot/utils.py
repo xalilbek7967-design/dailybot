@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import re
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, tzinfo
+from typing import Any, AsyncIterator
 
 _UNIT_MULTIPLIERS: dict[str, float] = {
     "mlrd": 1_000_000_000,
@@ -144,3 +147,36 @@ def period_bounds(period_key: str, today: date) -> tuple[str | None, str | None,
         start = (today - timedelta(days=29)).isoformat()
         return start, today.isoformat(), f"Oxirgi 30 kun ({start} — {today.isoformat()})"
     return None, None, "Barcha davr"
+
+
+@asynccontextmanager
+async def chat_action_keepalive(
+    bot: Any,
+    chat_id: int,
+    action: str = "typing",
+    interval_s: float = 4.0,
+) -> AsyncIterator[None]:
+    """Keep Telegram's typing/upload indicator alive during long async calls (it expires in 5s)."""
+    stop = asyncio.Event()
+
+    async def _pulse() -> None:
+        while not stop.is_set():
+            try:
+                await bot.send_chat_action(chat_id, action)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=interval_s)
+            except asyncio.TimeoutError:
+                continue
+
+    task = asyncio.create_task(_pulse())
+    try:
+        yield
+    finally:
+        stop.set()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass

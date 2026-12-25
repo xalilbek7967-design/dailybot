@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from typing import Any, Awaitable, Callable
 
 from aiogram import BaseMiddleware
-from aiogram.types import TelegramObject, User
+from aiogram.types import CallbackQuery, Message, TelegramObject, User
 
 from bot.config import Config
 from bot.db import Database
@@ -14,15 +16,60 @@ from bot.utils import local_now
 logger = logging.getLogger(__name__)
 
 
+def _describe_event(event: TelegramObject) -> str:
+    if isinstance(event, Message):
+        if event.voice:
+            return "msg:voice"
+        if event.audio:
+            return "msg:audio"
+        if event.text:
+            first = event.text.split()[0][:20]
+            return f"msg:cmd({first})" if first.startswith("/") else "msg:text"
+        return f"msg:{event.content_type}"
+    if isinstance(event, CallbackQuery):
+        prefix = (event.data or "").split(":", 1)[0][:20]
+        return f"cb:{prefix}"
+    return type(event).__name__
+
+
+class TimingMiddleware(BaseMiddleware):
+    """Measure end-to-end handler latency; always logs slow updates, full logs when LOG_TIMING=1."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        config: Config | None = data.get("config")
+        log_all = bool(config and config.log_timing)
+        slow_ms = config.slow_log_ms if config else 500
+        t0 = time.perf_counter()
+        try:
+            return await handler(event, data)
+        finally:
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            if log_all or elapsed_ms >= slow_ms:
+                user: User | None = data.get("event_from_user")
+                uid = user.id if user else "-"
+                desc = _describe_event(event)
+                if elapsed_ms >= slow_ms:
+                    logger.warning("SLOW %s user=%s took=%.0fms", desc, uid, elapsed_ms)
+                else:
+                    logger.info("TIMING %s user=%s took=%.0fms", desc, uid, elapsed_ms)
+
+
 class RegisterUserMiddleware(BaseMiddleware):
     """Save every user who writes to the bot, not only those who pressed /start.
 
     Without this the admin's user count and broadcasts would miss people.
-    Each user is written once per process run.
+    Each user is written once per process run. Channel notification runs in the
+    background so a new user's first response is never delayed.
     """
 
     def __init__(self) -> None:
         self._seen: set[int] = set()
+        self._bg_tasks: set[asyncio.Task] = set()
 
     async def __call__(
         self,
@@ -33,19 +80,27 @@ class RegisterUserMiddleware(BaseMiddleware):
         user: User | None = data.get("event_from_user")
         db: Database | None = data.get("db")
         config: Config | None = data.get("config")
-        if user and not user.is_bot and db and config and user.id not in self._seen:
-            joined_at = local_now(config.tz).strftime("%Y-%m-%d %H:%M:%S")
-            try:
-                is_new = await db.ensure_user(
-                    user_id=user.id,
-                    full_name=user.full_name or "",
-                    username=user.username or "",
-                    created_at=joined_at,
-                )
-                self._seen.add(user.id)
-                bot = data.get("bot")
-                if is_new and bot is not None:
-                    await announce_new_user(bot, db, config, user, joined_at)
-            except Exception as exc:  # never block the user's message because of this
-                logger.warning("Foydalanuvchini saqlab bo'lmadi: %s", exc)
+        if user and not user.is_bot and db and config:
+            if user.id in self._seen:
+                data["user_ensured"] = True
+            else:
+                joined_at = local_now(config.tz).strftime("%Y-%m-%d %H:%M:%S")
+                try:
+                    is_new = await db.ensure_user(
+                        user_id=user.id,
+                        full_name=user.full_name or "",
+                        username=user.username or "",
+                        created_at=joined_at,
+                    )
+                    self._seen.add(user.id)
+                    data["user_ensured"] = True
+                    bot = data.get("bot")
+                    if is_new and bot is not None:
+                        task = asyncio.create_task(
+                            announce_new_user(bot, db, config, user, joined_at)
+                        )
+                        self._bg_tasks.add(task)
+                        task.add_done_callback(self._bg_tasks.discard)
+                except Exception as exc:  # never block the user's message because of this
+                    logger.warning("Foydalanuvchini saqlab bo'lmadi: %s", exc)
         return await handler(event, data)

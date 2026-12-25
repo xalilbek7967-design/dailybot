@@ -49,7 +49,7 @@ sudo systemctl enable --now $SERVICE
 echo ">> Kunlik zaxira nusxa (har kuni 03:00, oxirgi 14 kun saqlanadi)..."
 mkdir -p "$APP_DIR/backups"
 ( crontab -l 2>/dev/null | grep -v "$SERVICE-backup" ; \
-  echo "0 3 * * * cp $APP_DIR/data/bot.db $APP_DIR/backups/bot-\$(date +\%F).db && find $APP_DIR/backups -name 'bot-*.db' -mtime +14 -delete # $SERVICE-backup" ) | crontab -
+  echo "0 3 * * * $APP_DIR/.venv/bin/python -c \"import sqlite3,datetime; s=sqlite3.connect('$APP_DIR/data/bot.db'); d=sqlite3.connect('$APP_DIR/backups/bot-'+datetime.date.today().isoformat()+'.db'); s.backup(d); d.close(); s.close()\" && find $APP_DIR/backups -name 'bot-*.db' -mtime +14 -delete # $SERVICE-backup" ) | crontab -
 
 sleep 3
 sudo systemctl --no-pager status $SERVICE | head -n 12

@@ -1,0 +1,34 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: bot_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  bot:
+    build: .
+    container_name: dailybot_app
+    restart: always
+    depends_on:
+      - redis
+    env_file:
+      - .env
+    command: python main.py
+
+  stt_worker:
+    build: .
+    container_name: dailybot_stt_worker
+    restart: always
+    depends_on:
+      - redis
+    env_file:
+      - .env
+    command: arq worker.WorkerSettings
+
+volumes:
+  redis_data:

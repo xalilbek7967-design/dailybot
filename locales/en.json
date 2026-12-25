@@ -1,0 +1,8 @@
+{
+  "choose_lang": "Please select a language:\nIltimos, tilni tanlang:\nПожалуйста, выберите язык:",
+  "lang_changed": "✅ Language selected: <b>English</b>",
+  "welcome": "Hello, <b>{name}</b>! 👋\nWelcome to the bot.",
+  "voice_in_queue": "⏳ <i>Voice message received and queued. Processing...</i>",
+  "voice_ready": "🗣 <b>Text:</b>\n<i>{text}</i>",
+  "voice_error": "⚠️ <i>Failed to convert voice message to text. Please try again.</i>"
+}

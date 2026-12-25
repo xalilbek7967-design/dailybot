@@ -1,0 +1,8 @@
+{
+  "choose_lang": "Iltimos, tilni tanlang:\nПожалуйста, выберите язык:\nPlease select a language:",
+  "lang_changed": "✅ Til tanlandi: <b>Oʻzbekcha (Lotin)</b>",
+  "welcome": "Assalomu alaykum, <b>{name}</b>! 👋\nBotga xush kelibsiz.",
+  "voice_in_queue": "⏳ <i>Ovozingiz qabul qilindi va navbatga qo'yildi. Tez orada javob beramiz...</i>",
+  "voice_ready": "🗣 <b>Matn:</b>\n<i>{text}</i>",
+  "voice_error": "⚠️ <i>Ovozli xabarni matnga aylantirib bo'lmadi. Iltimos, qaytadan aniqroq yuboring.</i>"
+}

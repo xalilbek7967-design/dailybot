@@ -149,6 +149,15 @@ def period_bounds(period_key: str, today: date) -> tuple[str | None, str | None,
     return None, None, "Barcha davr"
 
 
+_bg_tasks: set[asyncio.Task] = set()
+
+
+def _track_task(coro) -> None:
+    task = asyncio.create_task(coro)
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+
+
 @asynccontextmanager
 async def chat_action_keepalive(
     bot: Any,
@@ -180,3 +189,90 @@ async def chat_action_keepalive(
             await task
         except asyncio.CancelledError:
             pass
+
+
+@asynccontextmanager
+async def delayed_loading_message(
+    bot: Any,
+    chat_id: int,
+    text: str = "Yuklanmoqda...",
+    delay_s: float = 0.6,
+    action: str = "typing",
+    pulse_s: float = 1.8,
+) -> AsyncIterator[None]:
+    """Show an animated `⏳`/`⌛️` message ONLY if work takes longer than `delay_s`.
+
+    Fast operations (< delay_s) trigger zero extra Telegram API calls.
+    The temporary message is deleted in the background so it never delays the real reply.
+    """
+    stop = asyncio.Event()
+    loading_msg_id: int | None = None
+    frames = (f"⏳ {text}", f"⌛️ {text}")
+
+    async def _action_pulse() -> None:
+        while not stop.is_set():
+            try:
+                await bot.send_chat_action(chat_id, action)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=4.0)
+            except asyncio.TimeoutError:
+                continue
+
+    async def _loading_pulse() -> None:
+        nonlocal loading_msg_id
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=delay_s)
+            return
+        except asyncio.TimeoutError:
+            pass
+        if stop.is_set():
+            return
+        try:
+            sent = await bot.send_message(chat_id, frames[0])
+            loading_msg_id = getattr(sent, "message_id", None)
+        except Exception:
+            return
+        idx = 1
+        while not stop.is_set() and loading_msg_id is not None:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=pulse_s)
+                return
+            except asyncio.TimeoutError:
+                pass
+            if stop.is_set():
+                return
+            try:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=loading_msg_id,
+                    text=frames[idx % len(frames)],
+                )
+            except Exception:
+                return
+            idx += 1
+
+    action_task = asyncio.create_task(_action_pulse())
+    msg_task = asyncio.create_task(_loading_pulse())
+    try:
+        yield
+    finally:
+        stop.set()
+        for t in (action_task, msg_task):
+            t.cancel()
+        for t in (action_task, msg_task):
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
+        if loading_msg_id is not None:
+            msg_id = loading_msg_id
+
+            async def _delete_later() -> None:
+                try:
+                    await bot.delete_message(chat_id, msg_id)
+                except Exception:
+                    pass
+
+            _track_task(_delete_later())

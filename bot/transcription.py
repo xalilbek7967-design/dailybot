@@ -13,8 +13,8 @@ from aiogram import Bot
 
 logger = logging.getLogger(__name__)
 
-# Tried in order: if one is overloaded (503) or slow, the next one answers.
-_DEFAULT_GEMINI_MODELS = ("gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.1-flash-lite")
+# Tried in order: latency-optimized Flash-Lite first, then stronger fallbacks if needed.
+_DEFAULT_GEMINI_MODELS = ("gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 # Shared aiohttp session (avoids TCP+TLS handshake on every API request)

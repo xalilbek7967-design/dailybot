@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, Message, TelegramObject, User
 from bot.config import Config
 from bot.db import Database
 from bot.user_log import announce_new_user
-from bot.utils import local_now
+from bot.utils import delayed_loading_message, local_now
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +44,25 @@ class TimingMiddleware(BaseMiddleware):
         config: Config | None = data.get("config")
         log_all = bool(config and config.log_timing)
         slow_ms = config.slow_log_ms if config else 500
+        bot = data.get("bot")
         t0 = time.perf_counter()
         try:
+            # Voice/audio handlers show their own specific loading indicator;
+            # show a generic loading status for any other slow message (> 0.8s).
+            if (
+                bot is not None
+                and isinstance(event, Message)
+                and not event.voice
+                and not event.audio
+            ):
+                async with delayed_loading_message(
+                    bot,
+                    event.chat.id,
+                    text="Yuklanmoqda...",
+                    delay_s=0.8,
+                    action="typing",
+                ):
+                    return await handler(event, data)
             return await handler(event, data)
         finally:
             elapsed_ms = (time.perf_counter() - t0) * 1000

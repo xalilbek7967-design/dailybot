@@ -25,7 +25,7 @@ from bot.keyboards import (
 from bot.nlp import parse_natural_plan
 from bot.states import PlanForm, ReminderEditForm
 from bot.transcription import transcribe_telegram_audio
-from bot.utils import chat_action_keepalive, local_now, parse_reminder_time
+from bot.utils import delayed_loading_message, local_now, parse_reminder_time
 from bot.voice import analyze_telegram_voice
 
 logger = logging.getLogger(__name__)
@@ -156,7 +156,13 @@ async def receive_plan_content(
         kind = "voice"
         file_id = message.voice.file_id
         text_content = (message.caption or "").strip()[:500]
-        async with chat_action_keepalive(bot, message.chat.id, "typing"):
+        async with delayed_loading_message(
+            bot,
+            message.chat.id,
+            text="Ovoz tahlil qilinmoqda...",
+            delay_s=0.35,
+            action="typing",
+        ):
             transcript = await transcribe_telegram_audio(
                 bot,
                 file_id,
@@ -170,7 +176,13 @@ async def receive_plan_content(
         kind = "audio"
         file_id = message.audio.file_id
         text_content = (message.caption or message.audio.title or "").strip()[:500]
-        async with chat_action_keepalive(bot, message.chat.id, "typing"):
+        async with delayed_loading_message(
+            bot,
+            message.chat.id,
+            text="Audio tahlil qilinmoqda...",
+            delay_s=0.35,
+            action="typing",
+        ):
             transcript = await transcribe_telegram_audio(
                 bot,
                 file_id,
@@ -286,7 +298,13 @@ async def smart_voice_or_audio_handler(
         text_content = (message.caption or message.audio.title or "").strip()[:500]
         filename = "audio.mp3"
 
-    async with chat_action_keepalive(bot, message.chat.id, "typing"):
+    async with delayed_loading_message(
+        bot,
+        message.chat.id,
+        text="Ovoz tahlil qilinmoqda...",
+        delay_s=0.35,
+        action="typing",
+    ):
         result = await analyze_telegram_voice(bot, file_id, filename, config)
     transcript = result.transcript if result else ""
 

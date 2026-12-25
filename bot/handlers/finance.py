@@ -31,7 +31,7 @@ from bot.keyboards import (
 )
 from bot.nlp import ParsedTransactionItem, classify_category, parse_natural_plan, parse_natural_transactions
 from bot.states import FinanceForm
-from bot.utils import chat_action_keepalive, format_money, local_now, parse_amount, period_bounds
+from bot.utils import delayed_loading_message, format_money, local_now, parse_amount, period_bounds
 from bot.voice import analyze_telegram_voice
 
 router = Router()
@@ -182,7 +182,13 @@ async def receive_smart_finance_entry(
     if message.voice or message.audio:
         file_id = message.voice.file_id if message.voice else message.audio.file_id
         ext = "voice.ogg" if message.voice else "audio.mp3"
-        async with chat_action_keepalive(bot, message.chat.id, "typing"):
+        async with delayed_loading_message(
+            bot,
+            message.chat.id,
+            text="Ovoz tahlil qilinmoqda...",
+            delay_s=0.35,
+            action="typing",
+        ):
             result = await analyze_telegram_voice(bot, file_id, ext, config, forced_tx_type=forced_type)
         if not result:
             await message.answer(
@@ -493,27 +499,29 @@ async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, con
     start_iso, end_iso, period_label = period_bounds(period_key, now.date())
     user_id = callback.from_user.id
 
-    if callback.message:
-        try:
-            await bot.send_chat_action(callback.message.chat.id, "upload_document")
-        except Exception:
-            pass
+    chat_id = callback.message.chat.id if callback.message else user_id
+    async with delayed_loading_message(
+        bot,
+        chat_id,
+        text="Excel hisobot tayyorlanmoqda...",
+        delay_s=0.35,
+        action="upload_document",
+    ):
+        transactions, plans = await asyncio.gather(
+            db.get_transactions(user_id, start_iso, end_iso),
+            db.get_plans(user_id, start_date=start_iso, end_date=end_iso),
+        )
+        summary = summarize_transactions(transactions)
 
-    transactions, plans = await asyncio.gather(
-        db.get_transactions(user_id, start_iso, end_iso),
-        db.get_plans(user_id, start_date=start_iso, end_date=end_iso),
-    )
-    summary = summarize_transactions(transactions)
-
-    user_label = callback.from_user.full_name or callback.from_user.username or str(user_id)
-    excel_io = await asyncio.to_thread(
-        build_finance_excel,
-        user_label,
-        period_label,
-        summary,
-        transactions,
-        plans,
-    )
+        user_label = callback.from_user.full_name or callback.from_user.username or str(user_id)
+        excel_io = await asyncio.to_thread(
+            build_finance_excel,
+            user_label,
+            period_label,
+            summary,
+            transactions,
+            plans,
+        )
 
     filename = f"moliya_hisobot_{period_key}_{now.strftime('%Y%m%d_%H%M')}.xlsx"
     doc = BufferedInputFile(excel_io.getvalue(), filename=filename)

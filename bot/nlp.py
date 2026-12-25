@@ -95,7 +95,8 @@ _UNIT_ALT = (
 )
 
 _NUMERIC_AMOUNT_RE = re.compile(
-    rf"(?<!\d)(\d{{1,3}}(?:[\s_]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)\s*({_UNIT_ALT})?(?=\s|$|[,.;!?])",
+    # Optional currency glued to the number/unit ("5000so'm", "50mingsum") is part of the match
+    rf"(?<!\d)(\d{{1,3}}(?:[\s_]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)\s*({_UNIT_ALT})?(?:so'm|som|sum|uzs)?(?=\s|$|[,.;!?])",
     re.IGNORECASE,
 )
 

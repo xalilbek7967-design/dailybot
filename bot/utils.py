@@ -291,20 +291,24 @@ async def delayed_loading_message(
         yield
     finally:
         stop.set()
-        for t in (action_task, msg_task):
-            t.cancel()
-        for t in (action_task, msg_task):
-            try:
-                await t
-            except asyncio.CancelledError:
-                pass
-        if loading_msg_id is not None:
-            msg_id = loading_msg_id
+        action_task.cancel()
+        try:
+            await action_task
+        except asyncio.CancelledError:
+            pass
 
-            async def _delete_later() -> None:
+        async def _cleanup() -> None:
+            # Do not cancel msg_task: if its send_message is already in flight, cancelling it
+            # would leave the "⏳ Yuklanmoqda..." message in the chat forever. It exits on its
+            # own once `stop` is set, then the loading message (if any) is deleted.
+            try:
+                await msg_task
+            except Exception:
+                pass
+            if loading_msg_id is not None:
                 try:
-                    await bot.delete_message(chat_id, msg_id)
+                    await bot.delete_message(chat_id, loading_msg_id)
                 except Exception:
                     pass
 
-            _track_task(_delete_later())
+        _track_task(_cleanup())

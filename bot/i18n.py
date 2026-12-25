@@ -21,7 +21,14 @@ _CYR_MAP: dict[str, str] = {
 def cyr_to_lat(text: str) -> str:
     res = []
     for ch in text:
-        res.append(_CYR_MAP.get(ch.lower(), ch))
+        rep = _CYR_MAP.get(ch.lower())
+        if rep is None:
+            res.append(ch)
+        elif ch.isupper():
+            # Keep capital letters of names: "Анвар" -> "Anvar", "Шахло" -> "Shahlo"
+            res.append(rep[:1].upper() + rep[1:])
+        else:
+            res.append(rep)
     return "".join(res)
 
 def adapt_script_to_user_lang(text: str, user_lang: str) -> str:

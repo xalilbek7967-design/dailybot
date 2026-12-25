@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
@@ -367,7 +368,10 @@ async def cb_balance_period(callback: CallbackQuery, db: Database, config: Confi
     today = local_now(config.tz).date()
     text = await _build_balance_report(db, callback.from_user.id, period_key, today)
     if callback.message:
-        await callback.message.edit_text(text, reply_markup=balance_actions_keyboard(period_key))
+        try:
+            await callback.message.edit_text(text, reply_markup=balance_actions_keyboard(period_key))
+        except TelegramBadRequest:
+            pass  # "message is not modified": same period pressed twice
     await callback.answer()
 
 

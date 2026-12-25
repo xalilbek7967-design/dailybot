@@ -158,6 +158,8 @@ async def _run_broadcast(bot: Bot, db: Database, admin_id: int, from_chat: int, 
                 logger.warning("Broadcast %s ga yuborilmadi: %s", uid, exc)
                 failed += 1
                 break
+        else:  # flood limit hit on every attempt
+            failed += 1
         await asyncio.sleep(0.05)  # ~20 messages per second, under Telegram's limit
     await bot.send_message(
         admin_id,

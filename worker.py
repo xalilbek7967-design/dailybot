@@ -1,4 +1,5 @@
 from __future__ import annotations
+import html
 import logging
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
@@ -52,7 +53,8 @@ async def process_voice_task(
     final_text = adapt_script_to_user_lang(result.text, user_lang)
 
     if final_text:
-        ready_caption = i18n.get("voice_ready", lang=user_lang, text=final_text)
+        # Message is sent with parse_mode=HTML: a transcript containing "<" or "&" must not break it
+        ready_caption = i18n.get("voice_ready", lang=user_lang, text=html.escape(final_text))
         try:
             await tg_bot.edit_message_text(
                 chat_id=chat_id,

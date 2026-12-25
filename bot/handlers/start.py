@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -82,7 +83,11 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
 async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     if callback.message:
-        await callback.message.edit_text("Amal bekor qilindi.")
+        try:
+            await callback.message.edit_text("Amal bekor qilindi.")
+        except TelegramBadRequest:
+            # Message has no text (media) or is too old to edit: just drop the buttons
+            await callback.message.answer("Amal bekor qilindi.", reply_markup=main_menu_keyboard())
     await callback.answer()
 
 

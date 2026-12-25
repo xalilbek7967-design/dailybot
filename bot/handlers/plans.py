@@ -393,7 +393,15 @@ async def cb_delete_plan(callback: CallbackQuery, db: Database) -> None:
         await callback.answer("Reja allaqachon o'chirilgan.", show_alert=True)
         return
     if callback.message:
-        await callback.message.edit_text(f"🗑 Reja #{plan_id} o'chirildi.")
+        text = f"🗑 Reja #{plan_id} o'chirildi."
+        try:
+            if callback.message.text is not None:
+                await callback.message.edit_text(text)
+            else:
+                # Reminder with voice/audio attachment: text lives in the caption
+                await callback.message.edit_caption(caption=text)
+        except Exception as exc:
+            logger.debug("Plan %s xabari yangilanmadi: %s", plan_id, exc)
     await callback.answer("O'chirildi!")
 
 

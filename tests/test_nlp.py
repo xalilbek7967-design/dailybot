@@ -140,3 +140,54 @@ def test_kirim_chiqim_dan_vs_ga_and_oldin_stt() -> None:
     assert len(shop) == 1
     assert shop[0].tx_type == "expense"
     assert shop[0].category == "🍔 Ovqat / Oziq-ovqat"
+
+
+def test_uzbek_cyrillic_and_russian_parsing() -> None:
+    # Uzbek Cyrillic finance
+    uz_inc = parse_natural_transactions("3 млн ойлик кирим")
+    assert len(uz_inc) == 1 and uz_inc[0].tx_type == "income" and uz_inc[0].amount == 3_000_000
+    assert uz_inc[0].category == "💼 Oylik maosh"
+
+    uz_exp = parse_natural_transactions("эллик минг таксига чиқим")
+    assert len(uz_exp) == 1 and uz_exp[0].tx_type == "expense" and uz_exp[0].amount == 50_000
+    assert uz_exp[0].category == "🚕 Transport / Yo'lkira"
+
+    uz_debt = parse_natural_transactions("Сардордан 300 минг қарз олдим")
+    assert len(uz_debt) == 1 and uz_debt[0].tx_type == "income" and uz_debt[0].category == "🤝 Qarz oldim"
+
+    # Russian finance
+    ru_inc = parse_natural_transactions("полтора миллиона зарплата")
+    assert len(ru_inc) == 1 and ru_inc[0].tx_type == "income" and ru_inc[0].amount == 1_500_000
+    assert ru_inc[0].category == "💼 Oylik maosh"
+
+    ru_exp = parse_natural_transactions("двадцать пять тысяч на такси")
+    assert len(ru_exp) == 1 and ru_exp[0].tx_type == "expense" and ru_exp[0].amount == 25_000
+    assert ru_exp[0].category == "🚕 Transport / Yo'lkira"
+
+    ru_multi = parse_natural_transactions("такси 50 тыс и обед 45 тысяч")
+    assert len(ru_multi) == 2
+    assert ru_multi[0].amount == 50_000 and ru_multi[0].category == "🚕 Transport / Yo'lkira"
+    assert ru_multi[1].amount == 45_000 and ru_multi[1].category == "🍔 Ovqat / Oziq-ovqat"
+
+    ru_debt_out = parse_natural_transactions("дал в долг Саше 200 тыс")
+    assert len(ru_debt_out) == 1 and ru_debt_out[0].tx_type == "expense"
+    assert ru_debt_out[0].category == "🤝 Qarz berdim"
+
+    ru_debt_ret = parse_natural_transactions("вернули долг 100 тыс")
+    assert len(ru_debt_ret) == 1 and ru_debt_ret[0].tx_type == "income"
+    assert ru_debt_ret[0].category == "🔄 Qarz qaytishi"
+
+    # Non-finance plans in Cyrillic & Russian must not be mistaken for money
+    assert parse_natural_transactions("завтра в 15:00 встреча с Анваром") == []
+    assert parse_natural_transactions("эртага соат 10 да Анвар билан учрашув") == []
+
+    tz = timezone(timedelta(hours=5))
+    now = datetime(2026, 12, 14, 9, 30, tzinfo=tz)
+
+    p_uz = parse_natural_plan("Эртага соат 10 да Анвар билан учрашув", now)
+    assert p_uz.plan_date == "2026-12-15" and p_uz.event_time == "10:00"
+    assert p_uz.remind_at == "2026-12-15 09:30" and p_uz.category == "🤝 Uchrashuv"
+
+    p_ru = parse_natural_plan("Завтра в 3 часа встреча с врачом", now)
+    assert p_ru.plan_date == "2026-12-15" and p_ru.event_time == "15:00"
+    assert p_ru.remind_at == "2026-12-15 14:30" and p_ru.category == "🏥 Sog'liq / Shifokor"

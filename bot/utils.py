@@ -9,27 +9,57 @@ from typing import Any, AsyncIterator
 _UNIT_MULTIPLIERS: dict[str, float] = {
     "mlrd": 1_000_000_000,
     "milliard": 1_000_000_000,
+    "milliarda": 1_000_000_000,
+    "milliardov": 1_000_000_000,
     "b": 1_000_000_000,
     "mln": 1_000_000,
     "million": 1_000_000,
+    "milliona": 1_000_000,
+    "millionov": 1_000_000,
     "m": 1_000_000,
     "ming": 1_000,
+    "tis": 1_000,
+    "tisyach": 1_000,
+    "tisyachi": 1_000,
+    "tisyacha": 1_000,
+    "tisyachu": 1_000,
     "k": 1_000,
 }
 
+_CYR_UNIT_MAP = str.maketrans({
+    "а": "a", "б": "b", "в": "v", "г": "g", "ғ": "g'", "д": "d",
+    "е": "e", "ё": "yo", "ж": "j", "з": "z", "и": "i", "й": "y",
+    "к": "k", "қ": "q", "л": "l", "м": "m", "н": "n", "о": "o",
+    "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ў": "o'",
+    "ф": "f", "х": "x", "ҳ": "h", "ц": "ts", "ч": "ch", "ш": "sh",
+    "щ": "sh", "ъ": "'", "ы": "i", "ь": "", "э": "e", "ю": "yu",
+    "я": "ya", "’": "'", "‘": "'", "ʼ": "'",
+})
+
 _AMOUNT_RE = re.compile(
-    r"^\s*([0-9][0-9\s_.,]*)\s*(mlrd|milliard|mln|million|ming|m|k|b)?\s*(?:so'm|som|uzs)?\s*$",
+    r"^\s*([0-9][0-9\s_.,]*)\s*"
+    r"(mlrd|milliardov|milliarda|milliard|mln|millionov|milliona|million|ming|tisyachu|tisyachi|tisyacha|tisyach|tis|m|k|b)?"
+    r"\s*(?:so'm|som|sum|uzs)?\s*$",
     re.IGNORECASE,
 )
 
-_QUICK_TX_RE = re.compile(r"^\s*([+-])\s*(\S+(?:\s+(?:mlrd|milliard|mln|million|ming|so'm|som|uzs))?)(?:\s+(.*))?$", re.IGNORECASE)
+_QUICK_TX_RE = re.compile(
+    r"^\s*([+-])\s*(\S+(?:\s+(?:mlrd|milliardov|milliarda|milliard|mln|millionov|milliona|million|ming|tisyachu|tisyachi|tisyacha|tisyach|tis|so'm|som|sum|uzs|"
+    r"млрд|миллиардов|миллиарда|миллиард|млн|миллионов|миллиона|миллион|минг|"
+    r"тысячу|тысячи|тысяча|тысяч|тыс|сўм|сум|сом))?)(?:\s+(.*))?$",
+    re.IGNORECASE,
+)
+
+
+def _to_latin_lower(text: str) -> str:
+    return text.lower().translate(_CYR_UNIT_MAP)
 
 
 def parse_amount(raw: str) -> float | None:
-    """Parse Uzbek-friendly money strings like '3mln', '50 ming', '2 500 000', '1.5mln'."""
+    """Parse Uzbek/Russian money strings (Latin or Cyrillic): '3mln', '50 минг', '120 тыс'."""
     if not raw or not raw.strip():
         return None
-    cleaned = raw.strip().lower()
+    cleaned = _to_latin_lower(raw.strip())
     match = _AMOUNT_RE.match(cleaned)
     if not match:
         return None
@@ -72,8 +102,9 @@ def parse_amount(raw: str) -> float | None:
 
 
 def parse_quick_transaction(text: str) -> tuple[str, float, str] | None:
-    """Parse '+ 3mln Oylik' or '- 45ming Tushlik' into (tx_type, amount, note)."""
-    match = _QUICK_TX_RE.match(text.strip())
+    """Parse '+ 3mln Oylik', '+ 3 млн зарплата', '- 45 тыс обед' into (tx_type, amount, note)."""
+    stripped = text.strip()
+    match = _QUICK_TX_RE.match(stripped)
     if not match:
         return None
 
@@ -94,8 +125,8 @@ def format_money(amount: float) -> str:
 
 
 def parse_reminder_time(raw: str, now: datetime) -> datetime | None:
-    """Parse reminder inputs like '14:30', 'ertaga 09:00', or '2026-12-15 09:00'."""
-    text = raw.strip().lower()
+    """Parse reminder inputs like '14:30', 'ertaga 09:00', 'эртага 09:00', 'завтра 09:00', or '2026-12-15 09:00'."""
+    text = _to_latin_lower(raw.strip())
     if not text:
         return None
 
@@ -110,13 +141,14 @@ def parse_reminder_time(raw: str, now: datetime) -> datetime | None:
             candidate += timedelta(days=1)
         return candidate
 
-    # 'ertaga HH:MM' or 'bugun HH:MM'
-    rel_match = re.fullmatch(r"(bugun|ertaga)\s+(\d{1,2}):(\d{2})", text)
+    # 'ertaga HH:MM', 'bugun HH:MM', 'zavtra HH:MM', 'segodnya HH:MM', 'poslezavtra HH:MM'
+    rel_match = re.fullmatch(r"(bugun|segodnya|ertaga|zavtra|indin|poslezavtra)\s+(?:v\s+)?(\d{1,2}):(\d{2})", text)
     if rel_match:
         day_word, hour, minute = rel_match.group(1), int(rel_match.group(2)), int(rel_match.group(3))
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             return None
-        base = now + timedelta(days=1 if day_word == "ertaga" else 0)
+        offset = 2 if day_word in ("indin", "poslezavtra") else 1 if day_word in ("ertaga", "zavtra") else 0
+        base = now + timedelta(days=offset)
         return base.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
     # 'YYYY-MM-DD HH:MM' or 'DD.MM.YYYY HH:MM'

@@ -550,7 +550,11 @@ async def freeform_text_handler(message: Message, db: Database, config: Config) 
 
     # If user just typed a greeting, give a short hint; otherwise offer saving as today's plan?
     low = message.text.strip().lower()
-    if low in {"salom", "assalomu alaykum", "rahmat", "ok", "yaxshi", "xo'p", "xop"}:
+    if low in {
+        "salom", "assalomu alaykum", "rahmat", "ok", "yaxshi", "xo'p", "xop",
+        "салом", "ассалому алайкум", "раҳмат", "рахмат", "ок", "яхши", "хўп", "хоп",
+        "привет", "здравствуйте", "спасибо", "хорошо", "ладно", "понял",
+    }:
         await message.answer(
             "Salom! 👋 Kirim/chiqim yozishingiz (masalan: <code>3mln oylik kirim</code> yoki <code>50ming taksi</code>) "
             "yoki ovozli xabar yuborishingiz mumkin.",

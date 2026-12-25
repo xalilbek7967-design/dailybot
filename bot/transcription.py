@@ -206,9 +206,9 @@ async def _gemini_stt(
                 "parts": [
                     {
                         "text": (
-                            "Ushbu ovozli xabarni faqat o'zbek tilida (lotin alifbosida) "
-                            "aynan eshitilganidek matnga yozib ber. O'zbekcha shaxsiy ismlar "
-                            "(masalan: Mirjalol, Sardor, Anvar, Jasur, Aziz va h.k.), sonlar va "
+                            "Ushbu ovozli xabarni eshitilgan tilida (o'zbek lotin/kirill, rus yoki "
+                            "aralash o'zbek-rus) aynan eshitilganidek matnga yozib ber. Shaxsiy ismlar "
+                            "(masalan: Mirjalol, Sardor, Anvar, Анвар, Саша va h.k.), sonlar va "
                             "soat/pul birliklarini aniq saqla. Izoh qo'shma, faqat transkripsiyani yoz."
                         )
                     },
@@ -239,10 +239,10 @@ async def _whisper_api_stt(
     form = aiohttp.FormData()
     form.add_field("file", audio_bytes, filename=filename, content_type=audio_mime_type(filename))
     form.add_field("model", "whisper-1")
-    form.add_field("language", "uz")
     form.add_field(
         "prompt",
-        "O'zbekcha ismlar va moliya: Mirjalol, Sardor, Anvar, kirim, chiqim, mln, ming, so'm.",
+        "O'zbekcha va ruscha ismlar/moliya: Mirjalol, Sardor, Анвар, kirim, chiqim, mln, ming, so'm, "
+        "доход, расход, зарплата, такси, обед, тыс, млн, сум.",
     )
 
     session = await _get_http_session()

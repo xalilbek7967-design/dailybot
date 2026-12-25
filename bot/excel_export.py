@@ -6,6 +6,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from bot.db import BalanceSummary, DailyPlan, Transaction
+from bot.i18n import DEFAULT_LANG, i18n, t
 
 _HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
 _HEADER_FONT = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
@@ -24,7 +25,9 @@ _THIN_BORDER = Border(
     bottom=Side(style="thin", color="D0D7DE"),
 )
 
-_MONEY_FORMAT = '#,##0" so\'m"'
+
+def _money_format(lang: str) -> str:
+    return '#,##0" ' + t("money_suffix", lang) + '"'
 
 
 def _style_header_row(ws, row_idx: int, col_count: int) -> None:
@@ -57,30 +60,36 @@ def _write_category_table(
     title: str,
     rows: list[tuple[str, float]],
     total_amount: float,
+    lang: str,
 ) -> int:
+    money_format = _money_format(lang)
     ws.cell(row=start_row, column=1, value=title).font = _SECTION_FONT
     header_row = start_row + 1
-    headers = ["Kategoriya", "Summa (so'm)", "Ulushi (%)"]
+    headers = [
+        t("xl_category", lang),
+        t("xl_amount_col", lang, cur=t("money_suffix", lang)),
+        t("xl_share", lang),
+    ]
     for col, text in enumerate(headers, start=1):
         ws.cell(row=header_row, column=col, value=text)
     _style_header_row(ws, header_row, 3)
 
     curr = header_row + 1
     if not rows:
-        ws.cell(row=curr, column=1, value="Ma'lumot yo'q").border = _THIN_BORDER
-        ws.cell(row=curr, column=2, value=0).number_format = _MONEY_FORMAT
+        ws.cell(row=curr, column=1, value=t("xl_no_data", lang)).border = _THIN_BORDER
+        ws.cell(row=curr, column=2, value=0).number_format = money_format
         ws.cell(row=curr, column=2).border = _THIN_BORDER
         ws.cell(row=curr, column=3, value=0).number_format = "0.0%"
         ws.cell(row=curr, column=3).border = _THIN_BORDER
         return curr + 1
 
     for category, amount in rows:
-        c1 = ws.cell(row=curr, column=1, value=category)
+        c1 = ws.cell(row=curr, column=1, value=i18n.category(category, lang))
         c2 = ws.cell(row=curr, column=2, value=round(amount, 2))
         share = (amount / total_amount) if total_amount > 0 else 0
         c3 = ws.cell(row=curr, column=3, value=round(share, 4))
 
-        c2.number_format = _MONEY_FORMAT
+        c2.number_format = money_format
         c3.number_format = "0.0%"
         for c in (c1, c2, c3):
             c.border = _THIN_BORDER
@@ -95,63 +104,79 @@ def build_finance_excel(
     summary: BalanceSummary,
     transactions: list[Transaction],
     plans: list[DailyPlan],
+    lang: str = DEFAULT_LANG,
 ) -> BytesIO:
     """Create a multi-sheet formatted Excel workbook with finance and daily plan data."""
+    money_format = _money_format(lang)
     wb = Workbook()
 
     # Sheet 1: Summary
     ws_sum = wb.active
-    ws_sum.title = "Umumiy hisobot"
-    ws_sum["A1"] = "Shaxsiy Moliya va Rejalar Hisoboti"
+    ws_sum.title = t("xl_sheet_summary", lang)
+    ws_sum["A1"] = t("xl_title", lang)
     ws_sum["A1"].font = _TITLE_FONT
-    ws_sum["A2"] = f"Foydalanuvchi: {user_label}"
-    ws_sum["A3"] = f"Davr: {period_label}"
+    ws_sum["A2"] = t("xl_user", lang, user=user_label)
+    ws_sum["A3"] = t("xl_period", lang, period=period_label)
 
-    ws_sum["A5"] = "Ko'rsatkich"
-    ws_sum["B5"] = "Qiymat"
+    ws_sum["A5"] = t("xl_metric", lang)
+    ws_sum["B5"] = t("xl_value", lang)
     _style_header_row(ws_sum, 5, 2)
 
     kpi_rows = [
-        ("Jami kirim", summary.total_income, _INCOME_FILL),
-        ("Jami chiqim", summary.total_expense, _EXPENSE_FILL),
-        ("Qoldiq balans", summary.balance, _TOTAL_FILL),
+        (t("xl_total_income", lang), summary.total_income, _INCOME_FILL),
+        (t("xl_total_expense", lang), summary.total_expense, _EXPENSE_FILL),
+        (t("xl_balance", lang), summary.balance, _TOTAL_FILL),
     ]
     for offset, (label, val, fill) in enumerate(kpi_rows, start=6):
         c_lbl = ws_sum.cell(row=offset, column=1, value=label)
         c_val = ws_sum.cell(row=offset, column=2, value=round(val, 2))
         c_lbl.font = Font(name="Calibri", size=11, bold=True)
         c_val.font = Font(name="Calibri", size=11, bold=True)
-        c_val.number_format = _MONEY_FORMAT
+        c_val.number_format = money_format
         c_lbl.fill = fill
         c_val.fill = fill
         c_lbl.border = _THIN_BORDER
         c_val.border = _THIN_BORDER
 
     next_row = _write_category_table(
-        ws_sum, 10, "Chiqimlar (kategoriyalar bo'yicha)", summary.expense_by_category, summary.total_expense
+        ws_sum, 10, t("xl_expense_by_cat", lang), summary.expense_by_category, summary.total_expense, lang
     )
     _write_category_table(
-        ws_sum, next_row + 1, "Kirimlar (kategoriyalar bo'yicha)", summary.income_by_category, summary.total_income
+        ws_sum, next_row + 1, t("xl_income_by_cat", lang), summary.income_by_category, summary.total_income, lang
     )
     _auto_fit_columns(ws_sum, min_width=16, max_width=40)
 
     # Sheet 2: Transactions
-    ws_tx = wb.create_sheet("Kirim va Chiqimlar")
-    tx_headers = ["#", "Sana va vaqt", "Turi", "Kategoriya", "Summa", "Izoh"]
+    ws_tx = wb.create_sheet(t("xl_sheet_tx", lang))
+    tx_headers = [
+        "#",
+        t("xl_datetime", lang),
+        t("xl_type", lang),
+        t("xl_category", lang),
+        t("xl_amount", lang),
+        t("xl_note", lang),
+    ]
     for col, header in enumerate(tx_headers, start=1):
         ws_tx.cell(row=1, column=col, value=header)
     _style_header_row(ws_tx, 1, len(tx_headers))
     ws_tx.freeze_panes = "A2"
 
     # Sort chronologically for clean Excel ledger reading
-    sorted_tx = sorted(transactions, key=lambda t: (t.created_at, t.id))
+    sorted_tx = sorted(transactions, key=lambda tx: (tx.created_at, tx.id))
     for idx, tx in enumerate(sorted_tx, start=1):
         row_idx = idx + 1
-        tx_label = "Kirim" if tx.tx_type == "income" else "Chiqim"
+        tx_label = t("type_income" if tx.tx_type == "income" else "type_expense", lang)
         row_fill = _INCOME_FILL if tx.tx_type == "income" else _EXPENSE_FILL
         signed_amount = tx.amount if tx.tx_type == "income" else -tx.amount
 
-        values = [idx, tx.created_at, tx_label, tx.category, round(signed_amount, 2), tx.note or "-"]
+        values = [
+            idx,
+            tx.created_at,
+            tx_label,
+            i18n.category(tx.category, lang),
+            round(signed_amount, 2),
+            tx.note or "-",
+        ]
         for col, val in enumerate(values, start=1):
             cell = ws_tx.cell(row=row_idx, column=col, value=val)
             cell.fill = row_fill
@@ -159,14 +184,14 @@ def build_finance_excel(
             if col == 1:
                 cell.alignment = Alignment(horizontal="center")
             elif col == 5:
-                cell.number_format = _MONEY_FORMAT
+                cell.number_format = money_format
 
     if sorted_tx:
         total_row = len(sorted_tx) + 2
-        ws_tx.cell(row=total_row, column=4, value="Jami qoldiq:").font = Font(bold=True)
+        ws_tx.cell(row=total_row, column=4, value=t("xl_total_balance", lang)).font = Font(bold=True)
         total_cell = ws_tx.cell(row=total_row, column=5, value=f"=SUM(E2:E{total_row - 1})")
         total_cell.font = Font(bold=True)
-        total_cell.number_format = _MONEY_FORMAT
+        total_cell.number_format = money_format
         for col in range(1, len(tx_headers) + 1):
             c = ws_tx.cell(row=total_row, column=col)
             c.fill = _TOTAL_FILL
@@ -176,31 +201,40 @@ def build_finance_excel(
     _auto_fit_columns(ws_tx, min_width=12, max_width=44)
 
     # Sheet 3: Daily Plans
-    ws_plans = wb.create_sheet("Kunlik rejalar")
-    plan_headers = ["#", "Reja sanasi", "Tadbir vaqti", "Kategoriya", "Turi", "Mazmuni / Izoh", "Eslatma vaqti", "Holati"]
+    ws_plans = wb.create_sheet(t("xl_sheet_plans", lang))
+    plan_headers = [
+        "#",
+        t("xl_plan_date", lang),
+        t("xl_event_time", lang),
+        t("xl_category", lang),
+        t("xl_type", lang),
+        t("xl_content", lang),
+        t("xl_remind_time", lang),
+        t("xl_status", lang),
+    ]
     for col, header in enumerate(plan_headers, start=1):
         ws_plans.cell(row=1, column=col, value=header)
     _style_header_row(ws_plans, 1, len(plan_headers))
     ws_plans.freeze_panes = "A2"
 
     kind_labels = {
-        "text": "Yozma",
-        "voice": "Ovozli xabar",
-        "audio": "Audio fayl",
+        "text": t("xl_kind_text", lang),
+        "voice": t("xl_kind_voice", lang),
+        "audio": t("xl_kind_audio", lang),
     }
     for idx, plan in enumerate(plans, start=1):
         row_idx = idx + 1
-        content = plan.text_content or plan.transcript or "(Ovozli/audio reja — Telegramda saqlangan)"
+        content = plan.text_content or plan.transcript or t("xl_voice_placeholder", lang)
         if plan.text_content and plan.transcript:
-            content = f"{plan.text_content} | Matni: {plan.transcript}"
-        status_label = "Bajarildi" if plan.is_done else "Kutilmoqda"
+            content = t("xl_content_with_transcript", lang, text=plan.text_content, transcript=plan.transcript)
+        status_label = t("xl_done", lang) if plan.is_done else t("xl_pending", lang)
         row_fill = _DONE_FILL if plan.is_done else _PENDING_FILL
 
         values = [
             idx,
             plan.plan_date,
             plan.event_time or "-",
-            plan.category,
+            i18n.category(plan.category, lang),
             kind_labels.get(plan.kind, plan.kind),
             content,
             plan.remind_at or "-",

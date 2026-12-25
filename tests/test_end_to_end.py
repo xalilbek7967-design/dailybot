@@ -131,8 +131,23 @@ async def test_full_end_to_end_finance_plans_excel_voice_and_reminders(tmp_path:
          patch("bot.handlers.finance.local_now", return_value=fixed_now), \
          patch("bot.handlers.plans.local_now", return_value=fixed_now):
 
-        # 1. /start
+        # 1. /start -> language picker first, welcome after a language is chosen
         await dp.feed_update(bot, _msg_update(1, user, chat, text="/start"))
+        picker = bot.sent_calls[-1]["data"]
+        assert "Choose a language" in picker["text"]
+        assert [row[0]["callback_data"] for row in picker["reply_markup"]["inline_keyboard"]] == [
+            "lang:uz_latn", "lang:uz_cyrl", "lang:ru", "lang:en",
+        ]
+        start_msg = Message(message_id=1, date=fixed_now, chat=chat, from_user=user, text=picker["text"])
+        await dp.feed_update(bot, Update(update_id=101, callback_query=CallbackQuery(
+            id="cb_lang", from_user=user, chat_instance="ci1", message=start_msg, data="lang:uz_latn",
+        )))
+        assert await db.get_user_lang(user.id) == "uz_latn"
+        welcome = [c for c in bot.sent_calls if c["method"] == "SendMessage"][-1]["data"]["text"]
+        assert welcome.startswith("Assalomu alaykum")
+
+        # Second /start: language is remembered, no picker
+        await dp.feed_update(bot, _msg_update(102, user, chat, text="/start"))
         assert bot.sent_calls[-1]["data"]["text"].startswith("Assalomu alaykum")
 
         # 2. Category-free natural text income & expenses

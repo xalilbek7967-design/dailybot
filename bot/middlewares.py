@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery, Message, TelegramObject, User
 
 from bot.config import Config
 from bot.db import Database
+from bot.i18n import normalize_lang, t
 from bot.user_log import announce_new_user
 from bot.utils import delayed_loading_message, local_now
 
@@ -55,10 +56,17 @@ class TimingMiddleware(BaseMiddleware):
                 and not event.voice
                 and not event.audio
             ):
+                lang = None
+                db: Database | None = data.get("db")
+                if db is not None and event.from_user is not None:
+                    try:
+                        lang = await db.get_user_lang(event.from_user.id)  # cached after first read
+                    except Exception:
+                        lang = None
                 async with delayed_loading_message(
                     bot,
                     event.chat.id,
-                    text="Yuklanmoqda...",
+                    text=t("loading", normalize_lang(lang)),
                     delay_s=0.8,
                     action="typing",
                 ):
@@ -74,6 +82,27 @@ class TimingMiddleware(BaseMiddleware):
                     logger.warning("SLOW %s user=%s took=%.0fms", desc, uid, elapsed_ms)
                 else:
                     logger.info("TIMING %s user=%s took=%.0fms", desc, uid, elapsed_ms)
+
+
+class LanguageMiddleware(BaseMiddleware):
+    """Put the user's chosen language into handler data as `lang` (Uzbek Latin if not chosen yet)."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user: User | None = data.get("event_from_user")
+        db: Database | None = data.get("db")
+        lang: str | None = None
+        if user and db:
+            try:
+                lang = await db.get_user_lang(user.id)
+            except Exception as exc:
+                logger.warning("Foydalanuvchi tilini o'qib bo'lmadi: %s", exc)
+        data["lang"] = normalize_lang(lang)
+        return await handler(event, data)
 
 
 class RegisterUserMiddleware(BaseMiddleware):

@@ -17,6 +17,7 @@ from aiogram.types import (
 from bot.config import Config, EXPENSE_CATEGORIES, INCOME_CATEGORIES
 from bot.db import BalanceSummary, Database, summarize_transactions
 from bot.excel_export import build_finance_excel
+from bot.i18n import DEFAULT_LANG, i18n, t
 from bot.keyboards import (
     BTN_BALANCE,
     BTN_EXPENSE,
@@ -37,41 +38,65 @@ from bot.voice import analyze_telegram_voice
 
 router = Router()
 
+_GREETINGS = {
+    "salom", "assalomu alaykum", "rahmat", "ok", "yaxshi", "xo'p", "xop",
+    "салом", "ассалому алайкум", "раҳмат", "рахмат", "ок", "яхши", "хўп", "хоп",
+    "привет", "здравствуйте", "спасибо", "хорошо", "ладно", "понял",
+    "hi", "hello", "hey", "thanks", "thank you", "okay", "good",
+}
+
+
+def _type_label(tx_type: str, lang: str) -> str:
+    return t("type_income" if tx_type == "income" else "type_expense", lang)
+
+
+def _type_icon(tx_type: str, lang: str) -> str:
+    return t("icon_income" if tx_type == "income" else "icon_expense", lang)
+
 
 def _format_summary_text(
     summary: BalanceSummary,
     period_label: str,
     today_summary: BalanceSummary | None = None,
     today_iso: str | None = None,
+    lang: str = DEFAULT_LANG,
 ) -> str:
+    money = lambda amount: format_money(amount, lang)  # noqa: E731
     lines = [
-        f"📊 <b>Moliyaviy hisobot — {html.escape(period_label)}</b>\n",
-        f"🟢 Jami kirim: <b>{format_money(summary.total_income)}</b>",
-        f"🔴 Jami chiqim: <b>{format_money(summary.total_expense)}</b>",
-        f"💼 Qoldiq balans: <b>{format_money(summary.balance)}</b>",
+        t("summary_title", lang, period=html.escape(period_label)),
+        t("summary_income", lang, amount=money(summary.total_income)),
+        t("summary_expense", lang, amount=money(summary.total_expense)),
+        t("summary_balance", lang, amount=money(summary.balance)),
     ]
     exp_source = today_summary if today_summary is not None else summary
     exp_title = (
-        f"Chiqimlar (bugun — {html.escape(today_iso)}):"
+        t("summary_exp_today_date", lang, date=html.escape(today_iso))
         if today_summary is not None and today_iso
-        else "Chiqimlar (bugun):"
+        else t("summary_exp_today", lang)
         if today_summary is not None
-        else "Chiqimlar (kategoriyalar):"
+        else t("summary_exp_cats", lang)
     )
     if today_summary is not None or exp_source.expense_by_category:
         lines.append(f"\n<b>{exp_title}</b>")
         if exp_source.expense_by_category:
             for cat, amount in exp_source.expense_by_category[:8]:
                 pct = (amount / exp_source.total_expense * 100) if exp_source.total_expense > 0 else 0
-                lines.append(f"• {html.escape(cat)}: {format_money(amount)} ({pct:.1f}%)")
+                lines.append(f"• {html.escape(i18n.category(cat, lang))}: {money(amount)} ({pct:.1f}%)")
         else:
-            lines.append("• Bugun chiqim yo'q")
+            lines.append(t("summary_no_exp_today", lang))
     if summary.income_by_category:
-        lines.append("\n<b>Kirimlar (kategoriyalar):</b>")
+        lines.append(f"\n<b>{t('summary_inc_cats', lang)}</b>")
         for cat, amount in summary.income_by_category[:6]:
             pct = (amount / summary.total_income * 100) if summary.total_income > 0 else 0
-            lines.append(f"• {html.escape(cat)}: {format_money(amount)} ({pct:.1f}%)")
+            lines.append(f"• {html.escape(i18n.category(cat, lang))}: {money(amount)} ({pct:.1f}%)")
     return "\n".join(lines)
+
+
+async def _month_balance_line(db: Database, user_id: int, config: Config, lang: str) -> str:
+    now = local_now(config.tz)
+    start_iso, end_iso, period_label = period_bounds("month", now.date(), lang)
+    summary = await db.get_balance_summary(user_id, start_iso, end_iso)
+    return t("period_balance", lang, period=html.escape(period_label), amount=format_money(summary.balance, lang))
 
 
 async def save_and_reply_parsed_transactions(
@@ -80,6 +105,7 @@ async def save_and_reply_parsed_transactions(
     config: Config,
     items: list[ParsedTransactionItem],
     heard_text: str | None = None,
+    lang: str = DEFAULT_LANG,
 ) -> None:
     """Save one or more parsed transactions and send a clean categorized confirmation."""
     now = local_now(config.tz)
@@ -98,71 +124,49 @@ async def save_and_reply_parsed_transactions(
             created_at=created_at,
         )
         saved_ids.append((tx_id, item.amount))
-        icon = "🟢 Kirim" if item.tx_type == "income" else "🔴 Chiqim"
         note_part = f" — <i>{html.escape(item.note)}</i>" if item.note else ""
         saved_lines.append(
-            f"{icon}: <b>{format_money(item.amount)}</b> | {html.escape(item.category)}{note_part}"
+            f"{_type_icon(item.tx_type, lang)}: <b>{format_money(item.amount, lang)}</b> | "
+            f"{html.escape(i18n.category(item.category, lang))}{note_part}"
         )
-
-    start_iso, end_iso, period_label = period_bounds("month", now.date())
-    summary = await db.get_balance_summary(user_id, start_iso, end_iso)
 
     parts: list[str] = []
     if heard_text:
-        parts.append(f"🎙 <i>Eshitildi: \"{html.escape(heard_text)}\"</i>\n")
-    parts.append("✅ <b>Saqlandi:</b>")
+        parts.append(t("heard", lang, text=html.escape(heard_text)))
+    parts.append(t("saved_title", lang))
     parts.extend(saved_lines)
-    parts.append(f"\n💼 {html.escape(period_label)} qoldig'i: <b>{format_money(summary.balance)}</b>")
+    parts.append("\n" + await _month_balance_line(db, user_id, config, lang))
 
     undo_buttons = [
         [
-            InlineKeyboardButton(
-                text=f"🔄 #{tx_id} Kirim↔Chiqim",
-                callback_data=f"txflip:{tx_id}",
-            ),
-            InlineKeyboardButton(
-                text=f"✏️ #{tx_id} izoh",
-                callback_data=f"txedit:{tx_id}",
-            ),
-            InlineKeyboardButton(
-                text=f"🗑 #{tx_id}",
-                callback_data=f"txdel:{tx_id}",
-            ),
+            InlineKeyboardButton(text=t("btn_tx_flip", lang, id=tx_id), callback_data=f"txflip:{tx_id}"),
+            InlineKeyboardButton(text=t("btn_tx_note", lang, id=tx_id), callback_data=f"txedit:{tx_id}"),
+            InlineKeyboardButton(text=f"🗑 #{tx_id}", callback_data=f"txdel:{tx_id}"),
         ]
         for tx_id, amt in saved_ids[:4]
     ]
     await message.answer(
         "\n".join(parts),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=undo_buttons) if undo_buttons else main_menu_keyboard(),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=undo_buttons) if undo_buttons else main_menu_keyboard(lang),
     )
 
 
 @router.message(Command("kirim"))
-@router.message(F.text == BTN_INCOME)
-async def start_income(message: Message, state: FSMContext) -> None:
+@router.message(F.text.in_(BTN_INCOME))
+async def start_income(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
     await state.set_state(FinanceForm.waiting_smart_entry)
     await state.update_data(tx_type="income")
-    await message.answer(
-        "💰 <b>Kirim qo'shish</b>\n"
-        "Qancha va qayerdan kirim bo'ldi? <b>Yozing</b> yoki <b>ovozli xabar</b> yuboring:\n"
-        "Misol: <code>3mln oylik</code>, <code>500ming avans</code>",
-        reply_markup=quick_or_manual_keyboard("income"),
-    )
+    await message.answer(t("income_prompt", lang), reply_markup=quick_or_manual_keyboard("income", lang))
 
 
 @router.message(Command("chiqim"))
-@router.message(F.text == BTN_EXPENSE)
-async def start_expense(message: Message, state: FSMContext) -> None:
+@router.message(F.text.in_(BTN_EXPENSE))
+async def start_expense(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
     await state.set_state(FinanceForm.waiting_smart_entry)
     await state.update_data(tx_type="expense")
-    await message.answer(
-        "💸 <b>Chiqim qo'shish</b>\n"
-        "Qancha va nimaga sarfladingiz? <b>Yozing</b> yoki <b>ovozli xabar</b> yuboring:\n"
-        "Misol: <code>50ming taksi</code>, <code>120ming bozorlik, 30ming non</code>",
-        reply_markup=quick_or_manual_keyboard("expense"),
-    )
+    await message.answer(t("expense_prompt", lang), reply_markup=quick_or_manual_keyboard("expense", lang))
 
 
 @router.message(
@@ -175,6 +179,7 @@ async def receive_smart_finance_entry(
     bot: Bot,
     db: Database,
     config: Config,
+    lang: str,
 ) -> None:
     data = await state.get_data()
     forced_type: str = data["tx_type"]
@@ -186,15 +191,13 @@ async def receive_smart_finance_entry(
         async with delayed_loading_message(
             bot,
             message.chat.id,
-            text="Ovoz tahlil qilinmoqda...",
+            text=t("loading_voice", lang),
             delay_s=0.35,
             action="typing",
         ):
             result = await analyze_telegram_voice(bot, file_id, ext, config, forced_tx_type=forced_type)
         if not result:
-            await message.answer(
-                "❗️ Ovozli xabarni matnga o'girib bo'lmadi. Iltimos, aniqroq gapiring yoki yozib yuboring."
-            )
+            await message.answer(t("voice_failed", lang))
             return
         heard_text = result.transcript
         items = result.items
@@ -202,100 +205,89 @@ async def receive_smart_finance_entry(
         items = parse_natural_transactions(message.text.strip(), forced_tx_type=forced_type)
 
     if not items:
-        await message.answer(
-            "❗️ Summani aniqlay olmadim.\n"
-            "Misol: <code>3mln oylik</code> yoki <code>45ming tushlik</code> deb yozing/ayting."
-        )
+        await message.answer(t("amount_not_found", lang))
         return
 
     await state.clear()
-    await save_and_reply_parsed_transactions(message, db, config, items, heard_text=heard_text)
+    await save_and_reply_parsed_transactions(message, db, config, items, heard_text=heard_text, lang=lang)
 
 
 @router.callback_query(F.data.startswith("cat_manual:"))
-async def open_manual_categories(callback: CallbackQuery, state: FSMContext) -> None:
+async def open_manual_categories(callback: CallbackQuery, state: FSMContext, lang: str) -> None:
     tx_type = callback.data.split(":", 1)[1]
     await state.set_state(FinanceForm.waiting_category)
     await state.update_data(tx_type=tx_type)
-    title = "Kirim" if tx_type == "income" else "Chiqim"
     if callback.message:
         await callback.message.edit_text(
-            f"📂 <b>{title} kategoriyasini tanlang:</b>",
-            reply_markup=categories_keyboard(tx_type),
+            t("choose_category", lang, type=_type_label(tx_type, lang)),
+            reply_markup=categories_keyboard(tx_type, lang),
         )
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cat:"))
-async def select_category(callback: CallbackQuery, state: FSMContext) -> None:
+async def select_category(callback: CallbackQuery, state: FSMContext, lang: str) -> None:
     parts = callback.data.split(":", 2)
     tx_type, idx = parts[1], int(parts[2])
     items = INCOME_CATEGORIES if tx_type == "income" else EXPENSE_CATEGORIES
     if idx < 0 or idx >= len(items):
-        await callback.answer("Kategoriya topilmadi.", show_alert=True)
+        await callback.answer(t("category_not_found", lang), show_alert=True)
         return
 
     category = items[idx]
     await state.set_state(FinanceForm.waiting_amount)
     await state.update_data(tx_type=tx_type, category=category)
 
-    title = "Kirim" if tx_type == "income" else "Chiqim"
     if callback.message:
         await callback.message.edit_text(
-            f"✅ Tanlandi: <b>{html.escape(category)}</b> ({title})"
+            t(
+                "category_chosen",
+                lang,
+                category=html.escape(i18n.category(category, lang)),
+                type=_type_label(tx_type, lang),
+            )
         )
-        await callback.message.answer(
-            "Summani kiriting (masalan: <code>3mln</code>, <code>50ming</code> yoki <code>125000</code>):",
-            reply_markup=cancel_keyboard(allow_skip=False),
-        )
+        await callback.message.answer(t("enter_amount", lang), reply_markup=cancel_keyboard(False, lang))
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cat_custom:"))
-async def select_custom_category(callback: CallbackQuery, state: FSMContext) -> None:
+async def select_custom_category(callback: CallbackQuery, state: FSMContext, lang: str) -> None:
     tx_type = callback.data.split(":", 1)[1]
     await state.set_state(FinanceForm.waiting_custom_category)
     await state.update_data(tx_type=tx_type)
     if callback.message:
-        await callback.message.edit_text("✍️ Yangi kategoriya nomini yozing:")
-        await callback.message.answer(
-            "Masalan: <code>Kvartira ijarasi</code> yoki <code>Frilans</code>",
-            reply_markup=cancel_keyboard(allow_skip=False),
-        )
+        await callback.message.edit_text(t("custom_category_ask", lang))
+        await callback.message.answer(t("custom_category_example", lang), reply_markup=cancel_keyboard(False, lang))
     await callback.answer()
 
 
 @router.message(FinanceForm.waiting_custom_category, F.text, ~F.text.in_(MAIN_MENU_BUTTONS))
-async def receive_custom_category(message: Message, state: FSMContext) -> None:
+async def receive_custom_category(message: Message, state: FSMContext, lang: str) -> None:
     category = message.text.strip()
     if len(category) > 60:
-        await message.answer("Kategoriya nomi 60 ta belgidan oshmasin. Qayta kiriting:")
+        await message.answer(t("custom_category_too_long", lang))
         return
     await state.update_data(category=category)
     await state.set_state(FinanceForm.waiting_amount)
     await message.answer(
-        f"✅ Kategoriya: <b>{html.escape(category)}</b>\n"
-        "Endi summani kiriting (masalan: <code>3mln</code>, <code>50ming</code>, <code>200000</code>):",
-        reply_markup=cancel_keyboard(allow_skip=False),
+        t("custom_category_set", lang, category=html.escape(category)),
+        reply_markup=cancel_keyboard(False, lang),
     )
 
 
 @router.message(FinanceForm.waiting_amount, F.text, ~F.text.in_(MAIN_MENU_BUTTONS))
-async def receive_amount(message: Message, state: FSMContext) -> None:
+async def receive_amount(message: Message, state: FSMContext, lang: str) -> None:
     amount = parse_amount(message.text)
     if amount is None:
-        await message.answer(
-            "❗️ Summani tushunmadim. Iltimos, musbat son kiriting.\n"
-            "Misollar: <code>3mln</code>, <code>45 ming</code>, <code>150000</code>, <code>1.5mln</code>"
-        )
+        await message.answer(t("amount_invalid", lang))
         return
 
     await state.update_data(amount=amount)
     await state.set_state(FinanceForm.waiting_note)
     await message.answer(
-        f"Summa: <b>{format_money(amount)}</b>\n"
-        "Qisqacha izoh yozing (ixtiyoriy) yoki <b>O'tkazib yuborish</b> tugmasini bosing:",
-        reply_markup=cancel_keyboard(allow_skip=True),
+        t("ask_note", lang, amount=format_money(amount, lang)),
+        reply_markup=cancel_keyboard(True, lang),
     )
 
 
@@ -305,12 +297,13 @@ async def receive_note_and_save(
     state: FSMContext,
     db: Database,
     config: Config,
+    lang: str,
 ) -> None:
     data = await state.get_data()
     tx_type: str = data["tx_type"]
     category: str = data["category"]
     amount: float = float(data["amount"])
-    note = "" if message.text == BTN_SKIP else message.text.strip()[:200]
+    note = "" if message.text in BTN_SKIP else message.text.strip()[:200]
 
     now = local_now(config.tz)
     user_id = message.from_user.id
@@ -324,23 +317,23 @@ async def receive_note_and_save(
     )
     await state.clear()
 
-    start_iso, end_iso, period_label = period_bounds("month", now.date())
-    summary = await db.get_balance_summary(user_id, start_iso, end_iso)
-    sign_icon = "🟢 Kirim saqlandi" if tx_type == "income" else "🔴 Chiqim saqlandi"
-    note_line = f"\n📝 Izoh: {html.escape(note)}" if note else ""
-
+    saved = t("saved_income" if tx_type == "income" else "saved_expense", lang)
+    details = t(
+        "saved_details",
+        lang,
+        category=html.escape(i18n.category(category, lang)),
+        amount=format_money(amount, lang),
+    )
+    note_line = t("note_line", lang, note=html.escape(note)) if note else ""
+    balance_line = await _month_balance_line(db, user_id, config, lang)
     await message.answer(
-        f"{sign_icon}!\n"
-        f"📂 Kategoriya: <b>{html.escape(category)}</b>\n"
-        f"💵 Summa: <b>{format_money(amount)}</b>"
-        f"{note_line}\n\n"
-        f"💼 {html.escape(period_label)} qoldig'i: <b>{format_money(summary.balance)}</b>",
-        reply_markup=main_menu_keyboard(),
+        f"{saved}\n{details}{note_line}\n\n{balance_line}",
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
-async def _build_balance_report(db: Database, user_id: int, period_key: str, today) -> str:
-    start_iso, end_iso, label = period_bounds(period_key, today)
+async def _build_balance_report(db: Database, user_id: int, period_key: str, today, lang: str) -> str:
+    start_iso, end_iso, label = period_bounds(period_key, today, lang)
     today_iso = today.isoformat()
     if period_key == "today":
         summary = await db.get_balance_summary(user_id, start_iso, end_iso)
@@ -350,55 +343,52 @@ async def _build_balance_report(db: Database, user_id: int, period_key: str, tod
             db.get_balance_summary(user_id, start_iso, end_iso),
             db.get_balance_summary(user_id, today_iso, today_iso),
         )
-    return _format_summary_text(summary, label, today_summary=today_summary, today_iso=today_iso)
+    return _format_summary_text(summary, label, today_summary=today_summary, today_iso=today_iso, lang=lang)
 
 
 @router.message(Command("balans"))
-@router.message(F.text == BTN_BALANCE)
-async def show_balance(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+@router.message(F.text.in_(BTN_BALANCE))
+async def show_balance(message: Message, state: FSMContext, db: Database, config: Config, lang: str) -> None:
     await state.clear()
     today = local_now(config.tz).date()
-    text = await _build_balance_report(db, message.from_user.id, "month", today)
-    await message.answer(text, reply_markup=balance_actions_keyboard("month"))
+    text = await _build_balance_report(db, message.from_user.id, "month", today, lang)
+    await message.answer(text, reply_markup=balance_actions_keyboard("month", lang))
 
 
 @router.callback_query(F.data.startswith("bal:"))
-async def cb_balance_period(callback: CallbackQuery, db: Database, config: Config) -> None:
+async def cb_balance_period(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
     period_key = callback.data.split(":", 1)[1]
     today = local_now(config.tz).date()
-    text = await _build_balance_report(db, callback.from_user.id, period_key, today)
+    text = await _build_balance_report(db, callback.from_user.id, period_key, today, lang)
     if callback.message:
         try:
-            await callback.message.edit_text(text, reply_markup=balance_actions_keyboard(period_key))
+            await callback.message.edit_text(text, reply_markup=balance_actions_keyboard(period_key, lang))
         except TelegramBadRequest:
             pass  # "message is not modified": same period pressed twice
     await callback.answer()
 
 
 @router.callback_query(F.data == "tx:recent")
-async def cb_recent_transactions(callback: CallbackQuery, db: Database) -> None:
+async def cb_recent_transactions(callback: CallbackQuery, db: Database, lang: str) -> None:
     txs = await db.get_transactions(callback.from_user.id, limit=10)
     if not txs:
-        await callback.answer("Hozircha kirim yoki chiqimlar yo'q.", show_alert=True)
+        await callback.answer(t("no_transactions", lang), show_alert=True)
         return
 
-    lines = ["🧾 <b>Oxirgi 10 ta amal:</b>\n"]
+    lines = [t("recent_title", lang)]
     buttons: list[list[InlineKeyboardButton]] = []
     for tx in txs:
         icon = "🟢 +" if tx.tx_type == "income" else "🔴 -"
         note_part = f" ({html.escape(tx.note)})" if tx.note else ""
         lines.append(
-            f"#{tx.id} | {tx.created_at[:16]} | {icon}{format_money(tx.amount)} | "
-            f"{html.escape(tx.category)}{note_part}"
+            f"#{tx.id} | {tx.created_at[:16]} | {icon}{format_money(tx.amount, lang)} | "
+            f"{html.escape(i18n.category(tx.category, lang))}{note_part}"
         )
         buttons.append(
             [
+                InlineKeyboardButton(text=t("btn_tx_flip", lang, id=tx.id), callback_data=f"txflip:{tx.id}"),
                 InlineKeyboardButton(
-                    text=f"🔄 #{tx.id} Kirim↔Chiqim",
-                    callback_data=f"txflip:{tx.id}",
-                ),
-                InlineKeyboardButton(
-                    text=f"🗑 #{tx.id} ({format_money(tx.amount)})",
+                    text=f"🗑 #{tx.id} ({format_money(tx.amount, lang)})",
                     callback_data=f"txdel:{tx.id}",
                 ),
             ]
@@ -413,23 +403,23 @@ async def cb_recent_transactions(callback: CallbackQuery, db: Database) -> None:
 
 
 @router.callback_query(F.data.startswith("txdel:"))
-async def cb_delete_tx(callback: CallbackQuery, db: Database) -> None:
+async def cb_delete_tx(callback: CallbackQuery, db: Database, lang: str) -> None:
     tx_id = int(callback.data.split(":", 1)[1])
     deleted = await db.delete_transaction(callback.from_user.id, tx_id)
     if not deleted:
-        await callback.answer("Amal allaqachon o'chirilgan.", show_alert=True)
+        await callback.answer(t("tx_already_deleted", lang), show_alert=True)
         return
-    await callback.answer(f"#{tx_id} o'chirildi!")
+    await callback.answer(t("tx_deleted_toast", lang, id=tx_id))
     if callback.message:
-        await callback.message.answer(f"🗑 #{tx_id} raqamli amal o'chirildi.")
+        await callback.message.answer(t("tx_deleted", lang, id=tx_id))
 
 
 @router.callback_query(F.data.startswith("txflip:"))
-async def cb_flip_tx_type(callback: CallbackQuery, db: Database, config: Config) -> None:
+async def cb_flip_tx_type(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
     tx_id = int(callback.data.split(":", 1)[1])
     target = await db.get_transaction(callback.from_user.id, tx_id)
     if not target:
-        await callback.answer("Amal topilmadi.", show_alert=True)
+        await callback.answer(t("tx_not_found", lang), show_alert=True)
         return
     next_type = "expense" if target.tx_type == "income" else "income"
     new_cat = classify_category(next_type, target.note)
@@ -440,30 +430,30 @@ async def cb_flip_tx_type(callback: CallbackQuery, db: Database, config: Config)
         current_type=target.tx_type,
     )
     if not flipped:
-        await callback.answer("O'zgartirib bo'lmadi.", show_alert=True)
+        await callback.answer(t("tx_flip_failed", lang), show_alert=True)
         return
-    now = local_now(config.tz)
-    start_iso, end_iso, period_label = period_bounds("month", now.date())
-    summary = await db.get_balance_summary(callback.from_user.id, start_iso, end_iso)
-    label = "🟢 Kirim" if flipped == "income" else "🔴 Chiqim"
-    await callback.answer(f"#{tx_id} -> {label} ga o'zgartirildi!")
+    label = _type_icon(flipped, lang)
+    await callback.answer(t("tx_flipped_toast", lang, id=tx_id, type=label))
     if callback.message:
-        await callback.message.answer(
-            f"🔄 #{tx_id} o'zgartirildi: {label} (<b>{format_money(target.amount)}</b>, {html.escape(new_cat)})\n"
-            f"💼 {html.escape(period_label)} qoldig'i: <b>{format_money(summary.balance)}</b>"
+        changed = t(
+            "tx_flipped",
+            lang,
+            id=tx_id,
+            type=label,
+            amount=format_money(target.amount, lang),
+            category=html.escape(i18n.category(new_cat, lang)),
         )
+        balance_line = await _month_balance_line(db, callback.from_user.id, config, lang)
+        await callback.message.answer(f"{changed}\n{balance_line}")
 
 
 @router.callback_query(F.data.startswith("txedit:"))
-async def cb_edit_tx_note(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_edit_tx_note(callback: CallbackQuery, state: FSMContext, lang: str) -> None:
     tx_id = int(callback.data.split(":", 1)[1])
     await state.set_state(FinanceForm.waiting_edit_note)
     await state.update_data(edit_tx_id=tx_id)
     if callback.message:
-        await callback.message.answer(
-            f"✏️ #{tx_id} uchun to'g'ri izoh / ismni yozing (masalan: <code>Mirjaloldan</code>):",
-            reply_markup=cancel_keyboard(allow_skip=False),
-        )
+        await callback.message.answer(t("tx_edit_ask", lang, id=tx_id), reply_markup=cancel_keyboard(False, lang))
     await callback.answer()
 
 
@@ -472,6 +462,7 @@ async def receive_edited_tx_note(
     message: Message,
     state: FSMContext,
     db: Database,
+    lang: str,
 ) -> None:
     data = await state.get_data()
     tx_id = int(data["edit_tx_id"])
@@ -479,35 +470,32 @@ async def receive_edited_tx_note(
     updated = await db.update_transaction_note(message.from_user.id, tx_id, new_note)
     await state.clear()
     if not updated:
-        await message.answer("Amal topilmadi.", reply_markup=main_menu_keyboard())
+        await message.answer(t("tx_not_found", lang), reply_markup=main_menu_keyboard(lang))
         return
     await message.answer(
-        f"✅ #{tx_id} izohi yangilandi: <b>{html.escape(new_note)}</b>",
-        reply_markup=main_menu_keyboard(),
+        t("tx_note_updated", lang, id=tx_id, note=html.escape(new_note)),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
 @router.message(Command("excel"))
-async def ask_excel_period(message: Message, state: FSMContext) -> None:
+async def ask_excel_period(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
-    await message.answer(
-        "📥 <b>Excel hisobot yuklab olish</b>\nQaysi davr uchun Excel fayl tayyorlay?",
-        reply_markup=excel_period_keyboard(),
-    )
+    await message.answer(t("excel_ask", lang), reply_markup=excel_period_keyboard(lang))
 
 
 @router.callback_query(F.data.startswith("excel:"))
-async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, config: Config) -> None:
+async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, config: Config, lang: str) -> None:
     period_key = callback.data.split(":", 1)[1]
     now = local_now(config.tz)
-    start_iso, end_iso, period_label = period_bounds(period_key, now.date())
+    start_iso, end_iso, period_label = period_bounds(period_key, now.date(), lang)
     user_id = callback.from_user.id
 
     chat_id = callback.message.chat.id if callback.message else user_id
     async with delayed_loading_message(
         bot,
         chat_id,
-        text="Excel hisobot tayyorlanmoqda...",
+        text=t("loading_excel", lang),
         delay_s=0.35,
         action="upload_document",
     ):
@@ -525,6 +513,7 @@ async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, con
             summary,
             transactions,
             plans,
+            lang,
         )
 
     filename = f"moliya_hisobot_{period_key}_{now.strftime('%Y%m%d_%H%M')}.xlsx"
@@ -533,37 +522,30 @@ async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, con
     if callback.message:
         await callback.message.answer_document(
             document=doc,
-            caption=(
-                f"📊 <b>{html.escape(period_label)}</b> uchun Excel hisobot tayyor!\n"
-                f"🟢 Kirim: <b>{format_money(summary.total_income)}</b>\n"
-                f"🔴 Chiqim: <b>{format_money(summary.total_expense)}</b>\n"
-                f"💼 Qoldiq: <b>{format_money(summary.balance)}</b>\n"
-                f"📝 Rejalar soni: <b>{len(plans)}</b> ta"
+            caption=t(
+                "excel_caption",
+                lang,
+                period=html.escape(period_label),
+                income=format_money(summary.total_income, lang),
+                expense=format_money(summary.total_expense, lang),
+                balance=format_money(summary.balance, lang),
+                plans=len(plans),
             ),
         )
-    await callback.answer("Excel fayl yuborildi!")
+    await callback.answer(t("excel_sent_toast", lang))
 
 
 @router.message(StateFilter(None), F.text, ~F.text.in_(MAIN_MENU_BUTTONS), ~F.text.startswith("/"))
-async def freeform_text_handler(message: Message, db: Database, config: Config) -> None:
+async def freeform_text_handler(message: Message, db: Database, config: Config, lang: str) -> None:
     """Detect natural-language finance messages anywhere in chat and auto-categorize them."""
     items = parse_natural_transactions(message.text, forced_tx_type=None)
     if items:
-        await save_and_reply_parsed_transactions(message, db, config, items)
+        await save_and_reply_parsed_transactions(message, db, config, items, lang=lang)
         return
 
-    # If user just typed a greeting, give a short hint; otherwise offer saving as today's plan?
-    low = message.text.strip().lower()
-    if low in {
-        "salom", "assalomu alaykum", "rahmat", "ok", "yaxshi", "xo'p", "xop",
-        "салом", "ассалому алайкум", "раҳмат", "рахмат", "ок", "яхши", "хўп", "хоп",
-        "привет", "здравствуйте", "спасибо", "хорошо", "ладно", "понял",
-    }:
-        await message.answer(
-            "Salom! 👋 Kirim/chiqim yozishingiz (masalan: <code>3mln oylik kirim</code> yoki <code>50ming taksi</code>) "
-            "yoki ovozli xabar yuborishingiz mumkin.",
-            reply_markup=main_menu_keyboard(),
-        )
+    # If user just typed a greeting, give a short hint
+    if message.text.strip().lower() in _GREETINGS:
+        await message.answer(t("greeting_hint", lang), reply_markup=main_menu_keyboard(lang))
         return
 
     # Save non-finance freeform text directly as smart categorized plan with 30-min reminder
@@ -585,6 +567,6 @@ async def freeform_text_handler(message: Message, db: Database, config: Config) 
     from bot.keyboards import plan_item_keyboard
 
     await message.answer(
-        "📝 <b>Reja avtomatik saqlandi!</b>\n" + _format_plan_text(plan),
-        reply_markup=plan_item_keyboard(plan),
+        t("plan_auto_saved_title", lang) + _format_plan_text(plan, lang),
+        reply_markup=plan_item_keyboard(plan, lang),
     )

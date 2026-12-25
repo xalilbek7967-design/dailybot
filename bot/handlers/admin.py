@@ -20,6 +20,7 @@ from aiogram.types import (
 
 from bot.config import Config
 from bot.db import Database
+from bot.i18n import DEFAULT_LANG, normalize_lang, t
 from bot.keyboards import (
     BTN_SUPPORT_END,
     MAIN_MENU_BUTTONS,
@@ -53,9 +54,9 @@ def _reply_button(user_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def _user_reply_button() -> InlineKeyboardMarkup:
+def _user_reply_button(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="💬 Operatorga javob yozish", callback_data="support:continue")]]
+        inline_keyboard=[[InlineKeyboardButton(text=t("btn_operator_reply", lang), callback_data="support:continue")]]
     )
 
 
@@ -84,9 +85,9 @@ async def _stats_text(db: Database, config: Config) -> str:
 
 
 @router.message(Command("admin"))
-async def cmd_admin(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+async def cmd_admin(message: Message, state: FSMContext, db: Database, config: Config, lang: str) -> None:
     if not config.is_admin(message.from_user.id):
-        await message.answer("⛔️ Bu bo'lim faqat admin uchun.")
+        await message.answer(t("admin_only", lang))
         return
     await state.clear()
     await message.answer(await _stats_text(db, config), reply_markup=admin_panel_keyboard())
@@ -292,20 +293,19 @@ async def _notify_admins(bot: Bot, config: Config, text: str, user_id: int) -> i
 
 
 @router.callback_query(F.data.in_({"support:start", "support:continue"}))
-async def cb_support_start(callback: CallbackQuery, state: FSMContext, bot: Bot, config: Config) -> None:
+async def cb_support_start(
+    callback: CallbackQuery, state: FSMContext, bot: Bot, config: Config, lang: str
+) -> None:
     await callback.answer()
     if not callback.message:
         return
     if not config.admin_ids:
-        await callback.message.answer("Hozircha operator ulanmagan. Keyinroq urinib ko'ring.")
+        await callback.message.answer(t("no_operator", lang))
         return
     await state.set_state(SupportForm.chatting)
     await callback.message.answer(
-        "👨‍💼 <b>Operator bilan aloqa</b>\n\n"
-        "Savol yoki muammoingizni yozing — matn, rasm yoki ovozli xabar yuborishingiz mumkin. "
-        "Operator javobi shu yerga keladi.\n\n"
-        f"Tugatish uchun «{BTN_SUPPORT_END}» tugmasini bosing.",
-        reply_markup=support_chat_keyboard(),
+        t("support_intro", lang, end_btn=t("btn_support_end", lang)),
+        reply_markup=support_chat_keyboard(lang),
     )
     if callback.data == "support:start":
         u = callback.from_user
@@ -319,7 +319,7 @@ async def cb_support_start(callback: CallbackQuery, state: FSMContext, bot: Bot,
 
 
 @router.message(SupportForm.chatting, _CONTENT)
-async def support_user_message(message: Message, bot: Bot, config: Config) -> None:
+async def support_user_message(message: Message, bot: Bot, config: Config, lang: str) -> None:
     u = message.from_user
     header = "💬 <b>Murojaat</b>\n" + _user_label(u.full_name, u.username or "", u.id)
     markup = _reply_button(u.id)
@@ -349,15 +349,15 @@ async def support_user_message(message: Message, bot: Bot, config: Config) -> No
         else:
             delivered += 1
     if delivered:
-        await message.answer("✅ Operatorga yuborildi. Javobni shu yerda olasiz.")
+        await message.answer(t("support_sent", lang))
     else:
-        await message.answer("❗️ Hozir operatorga yetkazib bo'lmadi. Birozdan keyin qayta urinib ko'ring.")
+        await message.answer(t("support_failed", lang))
 
 
-@router.message(F.text == BTN_SUPPORT_END)
-async def support_end(message: Message, state: FSMContext) -> None:
+@router.message(F.text.in_(BTN_SUPPORT_END))
+async def support_end(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
-    await message.answer("Suhbat yakunlandi. Rahmat! 🙏", reply_markup=main_menu_keyboard())
+    await message.answer(t("support_ended", lang), reply_markup=main_menu_keyboard(lang))
 
 
 # ===================== Operator reply (admin -> user) =====================
@@ -393,14 +393,19 @@ def _replied_user_id(message: Message) -> int | None:
     return None
 
 
-async def _send_operator_answer(message: Message, bot: Bot, user_id: int) -> None:
+async def _send_operator_answer(message: Message, bot: Bot, db: Database, user_id: int) -> None:
+    # Header and button go to the user, so they use the user's language (not the admin's)
     try:
-        await bot.send_message(user_id, "👨‍💼 <b>Operator javobi:</b>")
+        user_lang = normalize_lang(await db.get_user_lang(user_id))
+    except Exception:
+        user_lang = DEFAULT_LANG
+    try:
+        await bot.send_message(user_id, t("operator_answer", user_lang))
         await bot.copy_message(
             chat_id=user_id,
             from_chat_id=message.chat.id,
             message_id=message.message_id,
-            reply_markup=_user_reply_button(),
+            reply_markup=_user_reply_button(user_lang),
         )
         await message.answer("✅ Javob foydalanuvchiga yuborildi.")
     except TelegramForbiddenError:
@@ -410,13 +415,15 @@ async def _send_operator_answer(message: Message, bot: Bot, user_id: int) -> Non
 
 
 @router.message(AdminForm.replying, _CONTENT)
-async def admin_reply_message(message: Message, state: FSMContext, bot: Bot, config: Config) -> None:
+async def admin_reply_message(
+    message: Message, state: FSMContext, bot: Bot, db: Database, config: Config
+) -> None:
     if not config.is_admin(message.from_user.id):
         await state.clear()
         return
     data = await state.get_data()
     await state.clear()
-    await _send_operator_answer(message, bot, int(data["reply_to"]))
+    await _send_operator_answer(message, bot, db, int(data["reply_to"]))
 
 
 async def _is_admin_reply(message: Message, config: Config) -> bool | dict[str, int]:
@@ -427,6 +434,6 @@ async def _is_admin_reply(message: Message, config: Config) -> bool | dict[str, 
 
 
 @router.message(F.reply_to_message, _CONTENT, _is_admin_reply)
-async def admin_direct_reply(message: Message, bot: Bot, reply_user_id: int) -> None:
+async def admin_direct_reply(message: Message, bot: Bot, db: Database, reply_user_id: int) -> None:
     """Admin can also just use Telegram's 'Reply' on a user's message."""
-    await _send_operator_answer(message, bot, reply_user_id)
+    await _send_operator_answer(message, bot, db, reply_user_id)

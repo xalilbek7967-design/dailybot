@@ -9,23 +9,27 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
 from bot.db import Database
+from bot.i18n import DEFAULT_LANG, i18n, normalize_lang, t
 from bot.keyboards import reminder_quick_keyboard
 from bot.utils import local_now
 
 logger = logging.getLogger(__name__)
 
 
-async def send_plan_reminder(bot: Bot, plan) -> None:
+async def send_plan_reminder(bot: Bot, plan, lang: str = DEFAULT_LANG) -> None:
     """Deliver a reminder message (and voice/audio attachment if present) to the user."""
     time_suffix = f" {html.escape(plan.event_time)}" if plan.event_time else ""
-    header = f"⏰ <b>Reja eslatmasi</b> ({html.escape(plan.plan_date)}{time_suffix})"
-    body_parts = [header, f"📂 Kategoriya: <b>{html.escape(plan.category)}</b>"]
+    header = t("reminder_header", lang, date=html.escape(plan.plan_date), time=time_suffix)
+    body_parts = [
+        header,
+        t("plan_category_line", lang, category=html.escape(i18n.category(plan.category, lang))),
+    ]
     if plan.text_content:
         body_parts.append(f"📝 {html.escape(plan.text_content)}")
     if plan.transcript:
         body_parts.append(f"🗣 <i>{html.escape(plan.transcript)}</i>")
     caption = "\n".join(body_parts)
-    markup = reminder_quick_keyboard(plan.id)
+    markup = reminder_quick_keyboard(plan.id, lang)
 
     if plan.kind == "voice" and plan.telegram_file_id:
         await bot.send_voice(
@@ -62,7 +66,8 @@ async def reminder_loop(
             due_plans = await db.get_due_reminders(now_str)
             for plan in due_plans:
                 try:
-                    await send_plan_reminder(bot, plan)
+                    lang = normalize_lang(await db.get_user_lang(plan.user_id))
+                    await send_plan_reminder(bot, plan, lang)
                     await db.mark_reminded(plan.id)
                 except (TelegramForbiddenError, TelegramBadRequest) as exc:
                     # User blocked the bot or file/chat is invalid: retrying every 20s forever is pointless

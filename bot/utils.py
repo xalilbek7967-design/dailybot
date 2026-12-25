@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, AsyncIterator
 
+from bot.i18n import DEFAULT_LANG, t
+
 _UNIT_MULTIPLIERS: dict[str, float] = {
     "mlrd": 1_000_000_000,
     "milliard": 1_000_000_000,
@@ -117,11 +119,12 @@ def parse_quick_transaction(text: str) -> tuple[str, float, str] | None:
     return tx_type, amount, note
 
 
-def format_money(amount: float) -> str:
+def format_money(amount: float, lang: str = DEFAULT_LANG) -> str:
     """Format UZS amounts cleanly with space thousand separators."""
+    suffix = t("money_suffix", lang)
     if abs(amount - round(amount)) < 1e-6:
-        return f"{int(round(amount)):,}".replace(",", " ") + " so'm"
-    return f"{amount:,.2f}".replace(",", " ") + " so'm"
+        return f"{int(round(amount)):,}".replace(",", " ") + f" {suffix}"
+    return f"{amount:,.2f}".replace(",", " ") + f" {suffix}"
 
 
 def parse_reminder_time(raw: str, now: datetime) -> datetime | None:
@@ -142,12 +145,19 @@ def parse_reminder_time(raw: str, now: datetime) -> datetime | None:
         return candidate
 
     # 'ertaga HH:MM', 'bugun HH:MM', 'zavtra HH:MM', 'segodnya HH:MM', 'poslezavtra HH:MM'
-    rel_match = re.fullmatch(r"(bugun|segodnya|ertaga|zavtra|indin|poslezavtra)\s+(?:v\s+)?(\d{1,2}):(\d{2})", text)
+    rel_match = re.fullmatch(
+        r"(bugun|segodnya|today|ertaga|zavtra|tomorrow|indin|poslezavtra)\s+(?:v\s+|at\s+)?(\d{1,2}):(\d{2})",
+        text,
+    )
     if rel_match:
         day_word, hour, minute = rel_match.group(1), int(rel_match.group(2)), int(rel_match.group(3))
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             return None
-        offset = 2 if day_word in ("indin", "poslezavtra") else 1 if day_word in ("ertaga", "zavtra") else 0
+        offset = (
+            2 if day_word in ("indin", "poslezavtra")
+            else 1 if day_word in ("ertaga", "zavtra", "tomorrow")
+            else 0
+        )
         base = now + timedelta(days=offset)
         return base.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
@@ -167,18 +177,20 @@ def local_now(tz: tzinfo) -> datetime:
     return datetime.now(tz)
 
 
-def period_bounds(period_key: str, today: date) -> tuple[str | None, str | None, str]:
+def period_bounds(
+    period_key: str, today: date, lang: str = DEFAULT_LANG
+) -> tuple[str | None, str | None, str]:
     """Return (start_iso_date, end_iso_date, human_label) for a named period."""
     if period_key == "today":
         iso = today.isoformat()
-        return iso, iso, f"Bugun ({iso})"
+        return iso, iso, t("period_today", lang, date=iso)
     if period_key == "month":
         start = today.replace(day=1).isoformat()
-        return start, today.isoformat(), f"Shu oy ({today.strftime('%Y-%m')})"
+        return start, today.isoformat(), t("period_month", lang, month=today.strftime("%Y-%m"))
     if period_key == "30days":
         start = (today - timedelta(days=29)).isoformat()
-        return start, today.isoformat(), f"Oxirgi 30 kun ({start} — {today.isoformat()})"
-    return None, None, "Barcha davr"
+        return start, today.isoformat(), t("period_30", lang, start=start, end=today.isoformat())
+    return None, None, t("period_all", lang)
 
 
 _bg_tasks: set[asyncio.Task] = set()

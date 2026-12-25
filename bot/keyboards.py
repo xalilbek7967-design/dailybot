@@ -9,51 +9,63 @@ from aiogram.types import (
 
 from bot.config import EXPENSE_CATEGORIES, INCOME_CATEGORIES
 from bot.db import DailyPlan
+from bot.i18n import DEFAULT_LANG, SUPPORTED_LANGUAGES, i18n, t
 
-BTN_INCOME = "💰 Kirim"
-BTN_EXPENSE = "💸 Chiqim"
-BTN_BALANCE = "📊 Balans va Hisobot"
-BTN_PLANS = "📝 Kunlik rejalar"
-BTN_CANCEL = "❌ Bekor qilish"
-BTN_SKIP = "⏭ O'tkazib yuborish"
-BTN_HELP = "ℹ️ Yordam"
-BTN_SUPPORT_END = "✅ Suhbatni yakunlash"
+# Reply-keyboard buttons in every language: a user's old keyboard may still show
+# another language right after switching, so handlers match all variants.
+BTN_INCOME = i18n.variants("btn_income")
+BTN_EXPENSE = i18n.variants("btn_expense")
+BTN_BALANCE = i18n.variants("btn_balance")
+BTN_PLANS = i18n.variants("btn_plans")
+BTN_CANCEL = i18n.variants("btn_cancel")
+BTN_SKIP = i18n.variants("btn_skip")
+BTN_HELP = i18n.variants("btn_help")
+BTN_LANG = i18n.variants("btn_lang")
+BTN_SUPPORT_END = i18n.variants("btn_support_end")
 
-MAIN_MENU_BUTTONS: frozenset[str] = frozenset(
-    {
-        BTN_INCOME,
-        BTN_EXPENSE,
-        BTN_BALANCE,
-        BTN_PLANS,
-        BTN_CANCEL,
-        BTN_HELP,
-        BTN_SUPPORT_END,
-    }
+MAIN_MENU_BUTTONS: frozenset[str] = frozenset().union(
+    BTN_INCOME,
+    BTN_EXPENSE,
+    BTN_BALANCE,
+    BTN_PLANS,
+    BTN_CANCEL,
+    BTN_HELP,
+    BTN_LANG,
+    BTN_SUPPORT_END,
 )
 
 
-def main_menu_keyboard() -> ReplyKeyboardMarkup:
+def language_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=label, callback_data=f"lang:{code}")]
+            for code, label in SUPPORTED_LANGUAGES.items()
+        ]
+    )
+
+
+def main_menu_keyboard(lang: str = DEFAULT_LANG) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text=BTN_INCOME), KeyboardButton(text=BTN_EXPENSE)],
-            [KeyboardButton(text=BTN_BALANCE), KeyboardButton(text=BTN_PLANS)],
-            [KeyboardButton(text=BTN_HELP)],
+            [KeyboardButton(text=t("btn_income", lang)), KeyboardButton(text=t("btn_expense", lang))],
+            [KeyboardButton(text=t("btn_balance", lang)), KeyboardButton(text=t("btn_plans", lang))],
+            [KeyboardButton(text=t("btn_help", lang)), KeyboardButton(text=t("btn_lang", lang))],
         ],
         resize_keyboard=True,
     )
 
 
-def support_chat_keyboard() -> ReplyKeyboardMarkup:
+def support_chat_keyboard(lang: str = DEFAULT_LANG) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=BTN_SUPPORT_END)]],
+        keyboard=[[KeyboardButton(text=t("btn_support_end", lang))]],
         resize_keyboard=True,
     )
 
 
-def help_keyboard() -> InlineKeyboardMarkup:
+def help_keyboard(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="👨‍💼 Operator bilan bog'lanish", callback_data="support:start")]
+            [InlineKeyboardButton(text=t("btn_operator", lang), callback_data="support:start")]
         ]
     )
 
@@ -68,29 +80,33 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def cancel_keyboard(allow_skip: bool = False) -> ReplyKeyboardMarkup:
+def cancel_keyboard(allow_skip: bool = False, lang: str = DEFAULT_LANG) -> ReplyKeyboardMarkup:
     rows: list[list[KeyboardButton]] = []
     if allow_skip:
-        rows.append([KeyboardButton(text=BTN_SKIP)])
-    rows.append([KeyboardButton(text=BTN_CANCEL)])
+        rows.append([KeyboardButton(text=t("btn_skip", lang))])
+    rows.append([KeyboardButton(text=t("btn_cancel", lang))])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
-def quick_or_manual_keyboard(tx_type: str) -> InlineKeyboardMarkup:
+def inline_cancel_button(lang: str = DEFAULT_LANG) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="flow:cancel")
+
+
+def quick_or_manual_keyboard(tx_type: str, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="📂 Kategoriyani qo'lda tanlash",
+                    text=t("btn_manual_category", lang),
                     callback_data=f"cat_manual:{tx_type}",
                 )
             ],
-            [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="flow:cancel")],
+            [inline_cancel_button(lang)],
         ]
     )
 
 
-def categories_keyboard(tx_type: str) -> InlineKeyboardMarkup:
+def categories_keyboard(tx_type: str, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     items = INCOME_CATEGORIES if tx_type == "income" else EXPENSE_CATEGORIES
     rows: list[list[InlineKeyboardButton]] = []
     for i in range(0, len(items), 2):
@@ -98,7 +114,7 @@ def categories_keyboard(tx_type: str) -> InlineKeyboardMarkup:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=label,
+                    text=i18n.category(label, lang),
                     callback_data=f"cat:{tx_type}:{i + idx}",
                 )
                 for idx, label in enumerate(pair)
@@ -107,30 +123,30 @@ def categories_keyboard(tx_type: str) -> InlineKeyboardMarkup:
     rows.append(
         [
             InlineKeyboardButton(
-                text="✍️ Boshqa (qo'lda yozish)",
+                text=t("btn_custom_category", lang),
                 callback_data=f"cat_custom:{tx_type}",
             )
         ]
     )
-    rows.append([InlineKeyboardButton(text="❌ Bekor qilish", callback_data="flow:cancel")])
+    rows.append([inline_cancel_button(lang)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def balance_actions_keyboard(period_key: str = "month") -> InlineKeyboardMarkup:
+def balance_actions_keyboard(period_key: str = "month", lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="📅 Shu oy", callback_data="bal:month"),
-                InlineKeyboardButton(text="📆 Bugun", callback_data="bal:today"),
+                InlineKeyboardButton(text=t("btn_period_month", lang), callback_data="bal:month"),
+                InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="bal:today"),
             ],
             [
-                InlineKeyboardButton(text="🗓 Oxirgi 30 kun", callback_data="bal:30days"),
-                InlineKeyboardButton(text="📁 Barchasi", callback_data="bal:all"),
+                InlineKeyboardButton(text=t("btn_period_30", lang), callback_data="bal:30days"),
+                InlineKeyboardButton(text=t("btn_period_all", lang), callback_data="bal:all"),
             ],
             [
-                InlineKeyboardButton(text="🧾 Oxirgi amallar", callback_data="tx:recent"),
+                InlineKeyboardButton(text=t("btn_recent", lang), callback_data="tx:recent"),
                 InlineKeyboardButton(
-                    text="📥 Excel yuklab olish",
+                    text=t("btn_excel", lang),
                     callback_data=f"excel:{period_key}",
                 ),
             ],
@@ -138,68 +154,56 @@ def balance_actions_keyboard(period_key: str = "month") -> InlineKeyboardMarkup:
     )
 
 
-def excel_period_keyboard() -> InlineKeyboardMarkup:
+def excel_period_keyboard(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="📅 Shu oy", callback_data="excel:month"),
-                InlineKeyboardButton(text="📆 Bugun", callback_data="excel:today"),
+                InlineKeyboardButton(text=t("btn_period_month", lang), callback_data="excel:month"),
+                InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="excel:today"),
             ],
             [
-                InlineKeyboardButton(text="🗓 Oxirgi 30 kun", callback_data="excel:30days"),
-                InlineKeyboardButton(text="📁 Barcha davr", callback_data="excel:all"),
+                InlineKeyboardButton(text=t("btn_period_30", lang), callback_data="excel:30days"),
+                InlineKeyboardButton(text=t("btn_period_all", lang), callback_data="excel:all"),
             ],
         ]
     )
 
 
-def plan_date_keyboard(today_iso: str, tomorrow_iso: str) -> InlineKeyboardMarkup:
+def plans_filter_keyboard(today_iso: str, tomorrow_iso: str, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text=f"📆 Bugun ({today_iso})", callback_data=f"pdate:{today_iso}"),
-                InlineKeyboardButton(text=f"🌅 Ertaga ({tomorrow_iso})", callback_data=f"pdate:{tomorrow_iso}"),
+                InlineKeyboardButton(text=t("btn_period_today", lang), callback_data=f"pview:{today_iso}"),
+                InlineKeyboardButton(text=t("btn_plans_tomorrow", lang), callback_data=f"pview:{tomorrow_iso}"),
+                InlineKeyboardButton(text=t("btn_plans_all", lang), callback_data="pview:all"),
             ],
-            [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="flow:cancel")],
+            [InlineKeyboardButton(text=t("btn_plan_new", lang), callback_data="pnew:start")],
         ]
     )
 
 
-def plans_filter_keyboard(today_iso: str, tomorrow_iso: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="📆 Bugun", callback_data=f"pview:{today_iso}"),
-                InlineKeyboardButton(text="🌅 Ertaga", callback_data=f"pview:{tomorrow_iso}"),
-                InlineKeyboardButton(text="📋 Barchasi", callback_data="pview:all"),
-            ],
-            [InlineKeyboardButton(text="➕ Yangi reja qo'shish", callback_data="pnew:start")],
-        ]
-    )
-
-
-def plan_item_keyboard(plan: DailyPlan) -> InlineKeyboardMarkup:
-    done_text = "↩️ Bajarilmadi" if plan.is_done else "✅ Bajarildi"
+def plan_item_keyboard(plan: DailyPlan, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+    done_text = t("btn_plan_undone", lang) if plan.is_done else t("btn_plan_done", lang)
     row1 = [
         InlineKeyboardButton(text=done_text, callback_data=f"ptoggle:{plan.id}"),
-        InlineKeyboardButton(text="⏰ Eslatma", callback_data=f"premind:{plan.id}"),
-        InlineKeyboardButton(text="✏️ Tahrir", callback_data=f"pedit:{plan.id}"),
+        InlineKeyboardButton(text=t("btn_plan_remind", lang), callback_data=f"premind:{plan.id}"),
+        InlineKeyboardButton(text=t("btn_plan_edit", lang), callback_data=f"pedit:{plan.id}"),
         InlineKeyboardButton(text="🗑", callback_data=f"pdel:{plan.id}"),
     ]
     rows = [row1]
     if plan.telegram_file_id:
         rows.append(
-            [InlineKeyboardButton(text="🎧 Ovoz/Audioni eshitish", callback_data=f"pplay:{plan.id}")]
+            [InlineKeyboardButton(text=t("btn_plan_play", lang), callback_data=f"pplay:{plan.id}")]
         )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def reminder_quick_keyboard(plan_id: int) -> InlineKeyboardMarkup:
+def reminder_quick_keyboard(plan_id: int, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="✅ Bajarildi", callback_data=f"ptoggle:{plan_id}"),
-                InlineKeyboardButton(text="⏰ +15 daqiqa", callback_data=f"psnooze:{plan_id}:15"),
+                InlineKeyboardButton(text=t("btn_plan_done", lang), callback_data=f"ptoggle:{plan_id}"),
+                InlineKeyboardButton(text=t("btn_snooze", lang), callback_data=f"psnooze:{plan_id}:15"),
             ]
         ]
     )

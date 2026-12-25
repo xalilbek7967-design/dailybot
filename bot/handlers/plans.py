@@ -11,8 +11,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from bot.config import Config
-from bot.db import DailyPlan, Database
+from bot.db import DEFAULT_PLAN_CATEGORY, DailyPlan, Database
 from bot.handlers.finance import save_and_reply_parsed_transactions
+from bot.i18n import DEFAULT_LANG, i18n, t
 from bot.keyboards import (
     BTN_PLANS,
     BTN_SKIP,
@@ -32,27 +33,23 @@ logger = logging.getLogger(__name__)
 router = Router()
 
 
-def _format_plan_text(plan: DailyPlan) -> str:
+def _format_plan_text(plan: DailyPlan, lang: str = DEFAULT_LANG) -> str:
     status_icon = "✅" if plan.is_done else "⏳"
-    kind_map = {
-        "text": "📝 Yozma reja",
-        "voice": "🎙 Ovozli reja",
-        "audio": "🎵 Audio reja",
-    }
-    kind_label = kind_map.get(plan.kind, plan.kind)
+    kind_key = {"text": "kind_text", "voice": "kind_voice", "audio": "kind_audio"}.get(plan.kind)
+    kind_label = t(kind_key, lang) if kind_key else plan.kind
     time_part = f" <b>{html.escape(plan.event_time)}</b>" if plan.event_time else ""
     lines = [
         f"{status_icon} <b>{kind_label}</b> (#{plan.id})",
-        f"📂 Kategoriya: <b>{html.escape(plan.category)}</b>",
-        f"📅 Sana: <code>{html.escape(plan.plan_date)}</code>{time_part}",
+        t("plan_category_line", lang, category=html.escape(i18n.category(plan.category, lang))),
+        t("plan_date_line", lang, date=html.escape(plan.plan_date), time=time_part),
     ]
     if plan.text_content:
         lines.append(f"📌 {html.escape(plan.text_content)}")
     if plan.transcript:
-        lines.append(f"🗣 <i>Matni: {html.escape(plan.transcript)}</i>")
+        lines.append(t("plan_transcript_line", lang, text=html.escape(plan.transcript)))
     if plan.remind_at:
-        remind_state = " (yuborilgan)" if plan.reminded else " (avtomatik eslatma)"
-        lines.append(f"⏰ Eslatma: <code>{html.escape(plan.remind_at)}</code>{remind_state}")
+        remind_state = t("plan_reminder_sent" if plan.reminded else "plan_reminder_auto", lang)
+        lines.append(t("plan_reminder_line", lang, time=html.escape(plan.remind_at), state=remind_state))
     return "\n".join(lines)
 
 
@@ -62,6 +59,7 @@ async def _send_plans_list(
     user_id: int,
     config: Config,
     filter_date: str | None,
+    lang: str,
 ) -> None:
     today = local_now(config.tz).date()
     today_iso = today.isoformat()
@@ -71,67 +69,53 @@ async def _send_plans_list(
         user_id=user_id,
         plan_date=None if filter_date == "all" else filter_date,
     )
-    label = "Barcha kunlik rejalar" if filter_date == "all" else f"{filter_date} uchun rejalar"
+    title = t("plans_all_title", lang) if filter_date == "all" else t("plans_date_title", lang, date=filter_date)
 
     await target_message.answer(
-        f"📋 <b>{html.escape(label)}</b> ({len(plans)} ta):",
-        reply_markup=plans_filter_keyboard(today_iso, tomorrow_iso),
+        t("plans_list_header", lang, title=html.escape(title), count=len(plans)),
+        reply_markup=plans_filter_keyboard(today_iso, tomorrow_iso, lang),
     )
 
     if not plans:
-        await target_message.answer("Hozircha bu kun uchun rejalar yo'q. Yangi reja qo'shing!")
+        await target_message.answer(t("plans_empty", lang))
         return
 
     for plan in plans[:15]:
         await target_message.answer(
-            _format_plan_text(plan),
-            reply_markup=plan_item_keyboard(plan),
+            _format_plan_text(plan, lang),
+            reply_markup=plan_item_keyboard(plan, lang),
         )
 
 
 @router.message(Command("rejalar"))
-@router.message(F.text == BTN_PLANS)
-async def show_today_plans(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+@router.message(F.text.in_(BTN_PLANS))
+async def show_today_plans(message: Message, state: FSMContext, db: Database, config: Config, lang: str) -> None:
     await state.clear()
     today_iso = local_now(config.tz).date().isoformat()
-    await _send_plans_list(message, db, message.from_user.id, config, today_iso)
+    await _send_plans_list(message, db, message.from_user.id, config, today_iso, lang)
 
 
 @router.callback_query(F.data.startswith("pview:"))
-async def cb_view_plans(callback: CallbackQuery, db: Database, config: Config) -> None:
+async def cb_view_plans(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
     await callback.answer()
     filter_key = callback.data.split(":", 1)[1]
     if callback.message:
-        await _send_plans_list(callback.message, db, callback.from_user.id, config, filter_key)
+        await _send_plans_list(callback.message, db, callback.from_user.id, config, filter_key, lang)
 
 
 @router.message(Command("reja"))
-async def start_new_plan(message: Message, state: FSMContext) -> None:
+async def start_new_plan(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
     await state.set_state(PlanForm.waiting_content)
-    await message.answer(
-        "🗓 <b>Yangi reja qo'shish</b>\n"
-        "Rejangizni <b>yozing</b> yoki <b>ovozli xabar</b> yuboring — sana, vaqt, kategoriya va 30 daqiqa oldingi eslatma avtomatik belgilanadi!\n\n"
-        "Misollar:\n"
-        "• <code>Bugun 15:00 da ofisda bo'lishim kerak</code>\n"
-        "• <code>Ertaga soat 10:00 da Anvar bilan ko'rishishim kerak</code>",
-        reply_markup=cancel_keyboard(allow_skip=False),
-    )
+    await message.answer(t("plan_new_prompt", lang), reply_markup=cancel_keyboard(False, lang))
 
 
 @router.callback_query(F.data == "pnew:start")
-async def cb_start_new_plan(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_start_new_plan(callback: CallbackQuery, state: FSMContext, lang: str) -> None:
     await state.clear()
     await state.set_state(PlanForm.waiting_content)
     if callback.message:
-        await callback.message.answer(
-            "🗓 <b>Yangi reja qo'shish</b>\n"
-            "Rejangizni <b>yozing</b> yoki <b>ovozli xabar</b> yuboring — sana, vaqt, kategoriya va 30 daqiqa oldingi eslatma avtomatik belgilanadi!\n\n"
-            "Misollar:\n"
-            "• <code>Bugun 15:00 da ofisda bo'lishim kerak</code>\n"
-            "• <code>Ertaga soat 10:00 da Anvar bilan ko'rishishim kerak</code>",
-            reply_markup=cancel_keyboard(allow_skip=False),
-        )
+        await callback.message.answer(t("plan_new_prompt", lang), reply_markup=cancel_keyboard(False, lang))
     await callback.answer()
 
 
@@ -145,6 +129,7 @@ async def receive_plan_content(
     bot: Bot,
     db: Database,
     config: Config,
+    lang: str,
 ) -> None:
     now = local_now(config.tz)
     kind = "text"
@@ -152,14 +137,19 @@ async def receive_plan_content(
     transcript = ""
     file_id: str | None = None
 
-    if message.voice:
-        kind = "voice"
-        file_id = message.voice.file_id
-        text_content = (message.caption or "").strip()[:500]
+    if message.voice or message.audio:
+        if message.voice:
+            kind, file_id, filename = "voice", message.voice.file_id, "voice.ogg"
+            text_content = (message.caption or "").strip()[:500]
+            loading = t("loading_voice", lang)
+        else:
+            kind, file_id, filename = "audio", message.audio.file_id, "audio.mp3"
+            text_content = (message.caption or message.audio.title or "").strip()[:500]
+            loading = t("loading_audio", lang)
         async with delayed_loading_message(
             bot,
             message.chat.id,
-            text="Ovoz tahlil qilinmoqda...",
+            text=loading,
             delay_s=0.35,
             action="typing",
         ):
@@ -167,27 +157,7 @@ async def receive_plan_content(
                 bot,
                 file_id,
                 config.openai_api_key,
-                "voice.ogg",
-                gemini_api_key=config.gemini_api_key,
-                gemini_timeout_s=config.gemini_timeout_s,
-                gemini_total_timeout_s=config.gemini_total_timeout_s,
-            )
-    elif message.audio:
-        kind = "audio"
-        file_id = message.audio.file_id
-        text_content = (message.caption or message.audio.title or "").strip()[:500]
-        async with delayed_loading_message(
-            bot,
-            message.chat.id,
-            text="Audio tahlil qilinmoqda...",
-            delay_s=0.35,
-            action="typing",
-        ):
-            transcript = await transcribe_telegram_audio(
-                bot,
-                file_id,
-                config.openai_api_key,
-                "audio.mp3",
+                filename,
                 gemini_api_key=config.gemini_api_key,
                 gemini_timeout_s=config.gemini_timeout_s,
                 gemini_total_timeout_s=config.gemini_total_timeout_s,
@@ -214,8 +184,8 @@ async def receive_plan_content(
             remind_at=parsed.remind_at,
         )
         await state.clear()
-        await message.answer("✅ Reja avtomatik saqlandi!", reply_markup=main_menu_keyboard())
-        await message.answer(_format_plan_text(plan), reply_markup=plan_item_keyboard(plan))
+        await message.answer(t("plan_saved_auto", lang), reply_markup=main_menu_keyboard(lang))
+        await message.answer(_format_plan_text(plan, lang), reply_markup=plan_item_keyboard(plan, lang))
         return
 
     # Otherwise ask optional reminder time
@@ -229,10 +199,13 @@ async def receive_plan_content(
     )
     await state.set_state(PlanForm.waiting_reminder)
     await message.answer(
-        f"📂 Kategoriya: <b>{html.escape(parsed.category)}</b> | 📅 Sana: <code>{parsed.plan_date}</code>\n"
-        "⏰ Eslatma vaqtini belgilaysizmi?\n"
-        "Masalan: <code>14:30</code>, <code>ertaga 09:00</code> yoki <b>O'tkazib yuborish</b> tugmasini bosing:",
-        reply_markup=cancel_keyboard(allow_skip=True),
+        t(
+            "plan_ask_reminder",
+            lang,
+            category=html.escape(i18n.category(parsed.category, lang)),
+            date=parsed.plan_date,
+        ),
+        reply_markup=cancel_keyboard(True, lang),
     )
 
 
@@ -242,20 +215,15 @@ async def receive_plan_reminder(
     state: FSMContext,
     db: Database,
     config: Config,
+    lang: str,
 ) -> None:
     now = local_now(config.tz)
     remind_at: str | None = None
 
-    if message.text != BTN_SKIP:
+    if message.text not in BTN_SKIP:
         parsed_dt = parse_reminder_time(message.text, now)
         if parsed_dt is None:
-            await message.answer(
-                "❗️ Vaqtni tushunmadim. Misollar:\n"
-                "• <code>14:30</code>\n"
-                "• <code>ertaga 09:00</code>\n"
-                "• <code>2026-12-20 09:00</code>\n"
-                "Yoki <b>O'tkazib yuborish</b> tugmasini bosing."
-            )
+            await message.answer(t("reminder_invalid_full", lang))
             return
         remind_at = parsed_dt.strftime("%Y-%m-%d %H:%M")
 
@@ -265,7 +233,7 @@ async def receive_plan_reminder(
         plan_date=data["plan_date"],
         kind=data["kind"],
         created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
-        category=data.get("category", "📌 Shaxsiy / Boshqa"),
+        category=data.get("category", DEFAULT_PLAN_CATEGORY),
         text_content=data.get("text_content", ""),
         transcript=data.get("transcript", ""),
         telegram_file_id=data.get("telegram_file_id"),
@@ -273,8 +241,8 @@ async def receive_plan_reminder(
         remind_at=remind_at,
     )
     await state.clear()
-    await message.answer("✅ Kunlik reja saqlandi!", reply_markup=main_menu_keyboard())
-    await message.answer(_format_plan_text(plan), reply_markup=plan_item_keyboard(plan))
+    await message.answer(t("plan_saved", lang), reply_markup=main_menu_keyboard(lang))
+    await message.answer(_format_plan_text(plan, lang), reply_markup=plan_item_keyboard(plan, lang))
 
 
 @router.message(StateFilter(None), F.voice | F.audio)
@@ -283,6 +251,7 @@ async def smart_voice_or_audio_handler(
     bot: Bot,
     db: Database,
     config: Config,
+    lang: str,
 ) -> None:
     """Transcribe voice/audio: automatically classify and save as finance OR scheduled plan."""
     now = local_now(config.tz)
@@ -301,7 +270,7 @@ async def smart_voice_or_audio_handler(
     async with delayed_loading_message(
         bot,
         message.chat.id,
-        text="Ovoz tahlil qilinmoqda...",
+        text=t("loading_voice", lang),
         delay_s=0.35,
         action="typing",
     ):
@@ -310,15 +279,13 @@ async def smart_voice_or_audio_handler(
 
     if result and result.items:
         await save_and_reply_parsed_transactions(
-            message, db, config, result.items, heard_text=transcript or text_content
+            message, db, config, result.items, heard_text=transcript or text_content, lang=lang
         )
         return
 
     combined_text = " ".join(p for p in (text_content, transcript) if p).strip()
     if not result and not text_content:
-        await message.answer(
-            "❗️ Ovozli xabarni tushuna olmadim. Iltimos, aniqroq gapirib qayta yuboring yoki yozib yuboring."
-        )
+        await message.answer(t("voice_not_understood", lang))
         return
 
     parsed_plan = parse_natural_plan(combined_text, now)
@@ -337,46 +304,46 @@ async def smart_voice_or_audio_handler(
         remind_at=parsed_plan.remind_at,
     )
     await message.answer(
-        "🎙 <b>Ovozli xabar avtomatik reja sifatida saqlandi!</b>\n\n" + _format_plan_text(plan),
-        reply_markup=plan_item_keyboard(plan),
+        t("voice_plan_saved", lang) + _format_plan_text(plan, lang),
+        reply_markup=plan_item_keyboard(plan, lang),
     )
 
 
 @router.callback_query(F.data.startswith("ptoggle:"))
-async def cb_toggle_plan(callback: CallbackQuery, db: Database) -> None:
+async def cb_toggle_plan(callback: CallbackQuery, db: Database, lang: str) -> None:
     plan_id = int(callback.data.split(":", 1)[1])
     new_state = await db.toggle_plan_done(callback.from_user.id, plan_id)
     if new_state is None:
-        await callback.answer("Reja topilmadi.", show_alert=True)
+        await callback.answer(t("plan_not_found", lang), show_alert=True)
         return
     plan = await db.get_plan(callback.from_user.id, plan_id)
     if callback.message and plan:
         try:
             if callback.message.text is not None:
                 await callback.message.edit_text(
-                    _format_plan_text(plan),
-                    reply_markup=plan_item_keyboard(plan),
+                    _format_plan_text(plan, lang),
+                    reply_markup=plan_item_keyboard(plan, lang),
                 )
             else:
                 # Reminder with voice/audio attachment: text lives in the caption
                 await callback.message.edit_caption(
-                    caption=_format_plan_text(plan)[:1024],
-                    reply_markup=plan_item_keyboard(plan),
+                    caption=_format_plan_text(plan, lang)[:1024],
+                    reply_markup=plan_item_keyboard(plan, lang),
                 )
         except Exception as exc:
             logger.debug("Plan %s xabari yangilanmadi: %s", plan_id, exc)
-    await callback.answer("✅ Bajarildi!" if new_state else "⏳ Kutilmoqda holatiga qaytarildi")
+    await callback.answer(t("plan_done_toast" if new_state else "plan_undone_toast", lang))
 
 
 @router.callback_query(F.data.startswith("pplay:"))
-async def cb_play_plan_audio(callback: CallbackQuery, db: Database) -> None:
+async def cb_play_plan_audio(callback: CallbackQuery, db: Database, lang: str) -> None:
     plan_id = int(callback.data.split(":", 1)[1])
     plan = await db.get_plan(callback.from_user.id, plan_id)
     if not plan or not plan.telegram_file_id:
-        await callback.answer("Audio topilmadi.", show_alert=True)
+        await callback.answer(t("audio_not_found", lang), show_alert=True)
         return
 
-    caption = f"🎧 Reja #{plan.id} ({plan.plan_date})"
+    caption = t("plan_audio_caption", lang, id=plan.id, date=plan.plan_date)
     if callback.message:
         if plan.kind == "voice":
             await callback.message.answer_voice(plan.telegram_file_id, caption=caption)
@@ -386,14 +353,14 @@ async def cb_play_plan_audio(callback: CallbackQuery, db: Database) -> None:
 
 
 @router.callback_query(F.data.startswith("pdel:"))
-async def cb_delete_plan(callback: CallbackQuery, db: Database) -> None:
+async def cb_delete_plan(callback: CallbackQuery, db: Database, lang: str) -> None:
     plan_id = int(callback.data.split(":", 1)[1])
     deleted = await db.delete_plan(callback.from_user.id, plan_id)
     if not deleted:
-        await callback.answer("Reja allaqachon o'chirilgan.", show_alert=True)
+        await callback.answer(t("plan_already_deleted", lang), show_alert=True)
         return
     if callback.message:
-        text = f"🗑 Reja #{plan_id} o'chirildi."
+        text = t("plan_deleted", lang, id=plan_id)
         try:
             if callback.message.text is not None:
                 await callback.message.edit_text(text)
@@ -402,19 +369,16 @@ async def cb_delete_plan(callback: CallbackQuery, db: Database) -> None:
                 await callback.message.edit_caption(caption=text)
         except Exception as exc:
             logger.debug("Plan %s xabari yangilanmadi: %s", plan_id, exc)
-    await callback.answer("O'chirildi!")
+    await callback.answer(t("deleted_toast", lang))
 
 
 @router.callback_query(F.data.startswith("pedit:"))
-async def cb_edit_plan_text(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_edit_plan_text(callback: CallbackQuery, state: FSMContext, lang: str) -> None:
     plan_id = int(callback.data.split(":", 1)[1])
     await state.set_state(ReminderEditForm.waiting_edit_text)
     await state.update_data(plan_id=plan_id)
     if callback.message:
-        await callback.message.answer(
-            f"✏️ Reja #{plan_id} uchun to'g'ri matn / ismni yozing:",
-            reply_markup=cancel_keyboard(allow_skip=False),
-        )
+        await callback.message.answer(t("plan_edit_ask", lang, id=plan_id), reply_markup=cancel_keyboard(False, lang))
     await callback.answer()
 
 
@@ -423,6 +387,7 @@ async def receive_edited_plan_text(
     message: Message,
     state: FSMContext,
     db: Database,
+    lang: str,
 ) -> None:
     data = await state.get_data()
     plan_id = int(data["plan_id"])
@@ -431,25 +396,21 @@ async def receive_edited_plan_text(
     await state.clear()
 
     if not updated:
-        await message.answer("Reja topilmadi.", reply_markup=main_menu_keyboard())
+        await message.answer(t("plan_not_found", lang), reply_markup=main_menu_keyboard(lang))
         return
     plan = await db.get_plan(message.from_user.id, plan_id)
-    await message.answer("✅ Reja matni yangilandi!", reply_markup=main_menu_keyboard())
+    await message.answer(t("plan_text_updated", lang), reply_markup=main_menu_keyboard(lang))
     if plan:
-        await message.answer(_format_plan_text(plan), reply_markup=plan_item_keyboard(plan))
+        await message.answer(_format_plan_text(plan, lang), reply_markup=plan_item_keyboard(plan, lang))
 
 
 @router.callback_query(F.data.startswith("premind:"))
-async def cb_edit_reminder(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_edit_reminder(callback: CallbackQuery, state: FSMContext, lang: str) -> None:
     plan_id = int(callback.data.split(":", 1)[1])
     await state.set_state(ReminderEditForm.waiting_time)
     await state.update_data(plan_id=plan_id)
     if callback.message:
-        await callback.message.answer(
-            f"⏰ Reja #{plan_id} uchun eslatma vaqtini yozing:\n"
-            "Misol: <code>16:00</code>, <code>ertaga 08:30</code> yoki <code>2026-12-20 09:00</code>",
-            reply_markup=cancel_keyboard(allow_skip=False),
-        )
+        await callback.message.answer(t("plan_remind_ask", lang, id=plan_id), reply_markup=cancel_keyboard(False, lang))
     await callback.answer()
 
 
@@ -459,13 +420,12 @@ async def receive_edited_reminder(
     state: FSMContext,
     db: Database,
     config: Config,
+    lang: str,
 ) -> None:
     now = local_now(config.tz)
     parsed_dt = parse_reminder_time(message.text, now)
     if parsed_dt is None:
-        await message.answer(
-            "❗️ Vaqt noto'g'ri. Masalan: <code>16:00</code> yoki <code>ertaga 08:30</code>"
-        )
+        await message.answer(t("reminder_invalid", lang))
         return
 
     data = await state.get_data()
@@ -475,20 +435,17 @@ async def receive_edited_reminder(
     await state.clear()
 
     if not updated:
-        await message.answer("Reja topilmadi.", reply_markup=main_menu_keyboard())
+        await message.answer(t("plan_not_found", lang), reply_markup=main_menu_keyboard(lang))
         return
 
     plan = await db.get_plan(message.from_user.id, plan_id)
-    await message.answer(
-        f"⏰ Eslatma <code>{remind_at}</code> ga o'rnatildi!",
-        reply_markup=main_menu_keyboard(),
-    )
+    await message.answer(t("reminder_set", lang, time=remind_at), reply_markup=main_menu_keyboard(lang))
     if plan:
-        await message.answer(_format_plan_text(plan), reply_markup=plan_item_keyboard(plan))
+        await message.answer(_format_plan_text(plan, lang), reply_markup=plan_item_keyboard(plan, lang))
 
 
 @router.callback_query(F.data.startswith("psnooze:"))
-async def cb_snooze_reminder(callback: CallbackQuery, db: Database, config: Config) -> None:
+async def cb_snooze_reminder(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
     _, plan_id_str, mins_str = callback.data.split(":", 2)
     plan_id = int(plan_id_str)
     minutes = int(mins_str)
@@ -496,8 +453,8 @@ async def cb_snooze_reminder(callback: CallbackQuery, db: Database, config: Conf
     new_time = (local_now(config.tz) + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M")
     updated = await db.set_plan_reminder(callback.from_user.id, plan_id, new_time)
     if not updated:
-        await callback.answer("Reja topilmadi.", show_alert=True)
+        await callback.answer(t("plan_not_found", lang), show_alert=True)
         return
-    await callback.answer(f"⏰ Eslatma {new_time} ga surildi!")
+    await callback.answer(t("snooze_toast", lang, time=new_time))
     if callback.message:
-        await callback.message.answer(f"⏰ Reja #{plan_id} eslatmasi <code>{new_time}</code> ga surildi.")
+        await callback.message.answer(t("snoozed", lang, id=plan_id, time=new_time))

@@ -14,6 +14,7 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_applicati
 from bot.config import Config, load_config
 from bot.db import Database
 from bot.handlers import setup_routers
+from bot.i18n import DEFAULT_LANG, t
 from bot.middlewares import RegisterUserMiddleware, TimingMiddleware
 from bot.scheduler import reminder_loop
 from bot.transcription import close_http_session
@@ -89,19 +90,18 @@ async def run() -> None:
         token=config.bot_token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-    user_commands = [
-        BotCommand(command="start", description="Botni boshlash"),
-        BotCommand(command="kirim", description="Kirim qo'shish"),
-        BotCommand(command="chiqim", description="Chiqim qo'shish"),
-        BotCommand(command="balans", description="Balans va hisobot"),
-        BotCommand(command="excel", description="Excel hisobot yuklab olish"),
-        BotCommand(command="reja", description="Yangi kunlik reja qo'shish"),
-        BotCommand(command="rejalar", description="Kunlik rejalarni ko'rish"),
-        BotCommand(command="reset", description="Hammasini 0 dan boshlash"),
-        BotCommand(command="help", description="Yordam"),
-        BotCommand(command="cancel", description="Amalni bekor qilish"),
-    ]
+    def _commands(lang: str) -> list[BotCommand]:
+        names = ("start", "kirim", "chiqim", "balans", "excel", "reja", "rejalar", "til", "reset", "help", "cancel")
+        return [BotCommand(command=name, description=t(f"cmd_{name}", lang)) for name in names]
+
+    user_commands = _commands(DEFAULT_LANG)
     await bot.set_my_commands(user_commands)
+    # Telegram shows these to users whose Telegram app is in Russian / English
+    for tg_code, lang in (("ru", "ru"), ("en", "en")):
+        try:
+            await bot.set_my_commands(_commands(lang), language_code=tg_code)
+        except Exception as exc:
+            logging.warning("%s tilida buyruqlar o'rnatilmadi: %s", tg_code, exc)
     # Admins additionally see /admin in their command menu (set concurrently)
     if config.admin_ids:
         admin_commands = [*user_commands, BotCommand(command="admin", description="🛠 Admin panel")]

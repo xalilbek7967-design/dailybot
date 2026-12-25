@@ -135,6 +135,8 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "produkty", "produkt", "pitanie", "zavtrak", "ujin", "hleb", "myas",
             "kurits", "riba", "molok", "frukt", "ovosh", "rynok", "rynka", "chai",
             "napit", "shashlik", "pelmen", "sahar", "eda",
+            # English
+            "food", "lunch", "dinner", "breakfast", "bread", "grocer", "coffee", "restaurant", "meal",
         ),
     ),
     (
@@ -147,6 +149,8 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             # Russian (transliterated)
             "doroga", "proezd", "poezd", "samolet", "toplivo", "mashin", "shtraf",
             "zaprav", "moika", "parkov",
+            # English
+            "bus", "fuel", "petrol", "parking", "uber", "ticket",
         ),
     ),
     (
@@ -157,6 +161,8 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "tamir", "uy-joy", "uyga", "gazga", "suvga",
             # Russian (transliterated)
             "kvartir", "arend", "otoplen", "remont", "gaz", "za vodu",
+            # English
+            "rent", "utilit", "electricity", "furniture",
         ),
     ),
     (
@@ -169,6 +175,8 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             # Russian (transliterated)
             "odejd", "odezhd", "obuv", "krossovk", "bryuk", "rubashk", "tehnik",
             "pokupk", "kosmetik", "duhi", "vesh",
+            # English
+            "clothes", "shoes", "shopping", "jacket",
         ),
     ),
     (
@@ -180,6 +188,8 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             # Russian (transliterated)
             "lekarstv", "aptek", "bolnits", "klinik", "zub", "zdorov", "lechen",
             "tablet", "preparat",
+            # English
+            "medicine", "pharmacy", "hospital", "dentist",
         ),
     ),
     (
@@ -190,6 +200,8 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "obuna", "telegram", "telefon", "balans",
             # Russian (transliterated)
             "svyaz", "mobil", "podpisk", "simk",
+            # English
+            "phone", "subscription",
         ),
     ),
     (
@@ -202,6 +214,8 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             # Russian (transliterated)
             "ucheb", "uchit", "shkol", "sadik", "detsad", "knig", "tetrad",
             "ekzamen", "urok", "zanyat",
+            # English
+            "course", "lesson", "school", "tuition", "book",
         ),
     ),
     (
@@ -216,7 +230,7 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 INCOME_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
-    ("💼 Oylik maosh", ("oylik", "maosh", "ish haqi", "ishhaqi", "avans", "zarplata", "zarplat", "oklad", "stipendi")),
+    ("💼 Oylik maosh", ("oylik", "maosh", "ish haqi", "ishhaqi", "avans", "zarplata", "zarplat", "oklad", "stipendi", "salary", "wage", "paycheck")),
     ("💻 Qo'shimcha daromad", ("frilans", "freelance", "zakaz", "buyurtma", "loyiha", "proyekt", "proekt", "xizmat", "uslug", "qo'shimcha", "qoshimcha")),
     ("📈 Biznes / Savdo", ("savdo", "sotdim", "sotuv", "foyda", "biznes", "tushum", "mijoz", "klient", "kassa", "prodaj", "prodazh", "vyruchk", "viruchk", "pribyl", "pribil")),
     ("🎁 Bonus / Sovg'a", ("bonus", "mukofot", "premiya", "prem", "sovg'a", "sovga", "to'yona", "toyona", "hayitlik", "podarok", "podaril", "nagrada")),
@@ -237,6 +251,8 @@ _INCOME_CUES = (
     "zarplat", "zarabot", "prodal", "prodala", "vernuli", "pereveli",
     "skinuli", "podarili", "vyruchk", "viruchk", "pribyl", "pribil",
     "vzyal v dolg", "vzyala v dolg",
+    # English
+    "income", "salary", "received", "got paid", "earned",
 )
 
 _EXPENSE_CUES = (
@@ -249,6 +265,8 @@ _EXPENSE_CUES = (
     "oplatil", "oplatila", "zaplatil", "zaplatila", "otdal", "otdala",
     "dal v dolg", "dala v dolg", "vernul dolg", "vernula dolg",
     "perevel", "perevela", "skinul", "skinula", "zakazal", "zakazala",
+    # English
+    "spent", "bought", "expense",
 )
 
 _NOISE_WORDS = {
@@ -612,6 +630,8 @@ PLAN_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "stomatolog", "analiz", "dorixona", "apteka", "ko'rik", "korik",
             # Russian (transliterated)
             "klinik", "bolnits", "zub", "aptek", "osmotr",
+            # English
+            "doctor", "dentist", "hospital", "pharmacy",
         ),
     ),
     (
@@ -621,6 +641,8 @@ PLAN_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "maktab", "imtihon", "repetitor", "kitob", "trening", "seminar",
             # Russian (transliterated)
             "urok", "ucheb", "zanyat", "shkol", "ekzamen", "knig",
+            # English
+            "lesson", "class", "exam", "school", "study", "course",
         ),
     ),
     (
@@ -630,6 +652,8 @@ PLAN_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "muzokara", "majlis", "yig'ilish", "yigil", "mehmon", "bilan",
             # Russian (transliterated)
             "vstrech", "uvid", "sobesedov", "peregovor", "sobran", "soveshan", "gost",
+            # English
+            "meeting", "meet ", "interview", "appointment",
         ),
     ),
     (
@@ -639,6 +663,8 @@ PLAN_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "servis", "moyka", "yo'l", "yol",
             # Russian (transliterated)
             "poezd", "samolet", "poezdk", "komandirovk", "moika",
+            # English
+            "airport", "flight", "trip", "train",
         ),
     ),
     (
@@ -648,6 +674,8 @@ PLAN_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "sotib", "zakaz",
             # Russian (transliterated)
             "rynok", "magazin", "pokupk", "kupit",
+            # English
+            "shopping", "groceries", "market", "buy ",
         ),
     ),
     (
@@ -657,6 +685,8 @@ PLAN_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "kino", "teatr", "kafe", "to'y", "toy", "restoran",
             # Russian (transliterated)
             "trenirov", "bassein", "basseyn", "svadb",
+            # English
+            "gym", "workout", "football", "cinema", "movie", "wedding",
         ),
     ),
     (
@@ -668,6 +698,8 @@ PLAN_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             # Russian (transliterated)
             "rabot", "proekt", "otchet", "dokument", "dogovor", "nalog",
             "kompan", "zvonok", "pozvon", "zadach", "sdat",
+            # English
+            "office", "work", "report", "deadline", "contract",
         ),
     ),
 ]
@@ -721,7 +753,7 @@ def _parse_spoken_hour_phrase(low: str) -> tuple[int, int, bool] | None:
             return h, mn, len(h_str) == 2 and h_str.startswith("0")
 
     m_ru = re.search(
-        r"\bv\s+(\d{1,2})(?:\s*(?:chas(?:a|ov)?|utr[ao]|vecher[a]?|dnya|noch[iy]))?(?=\s|$|[,.;!?])",
+        r"\b(?:v|at)\s+(\d{1,2})(?:\s*(?:chas(?:a|ov)?|utr[ao]|vecher[a]?|dnya|noch[iy]|pm|am))?(?=\s|$|[,.;!?])",
         low,
     )
     if m_ru:
@@ -795,13 +827,13 @@ def parse_natural_plan(
             explicit_date = True
         except ValueError:
             pass
-    elif "indin" in low or "poslezavtra" in low:
+    elif "indin" in low or "poslezavtra" in low or "day after tomorrow" in low:
         target_date = (now + timedelta(days=2)).date()
         explicit_date = True
-    elif "ertaga" in low or "zavtra" in low:
+    elif "ertaga" in low or "zavtra" in low or "tomorrow" in low:
         target_date = (now + timedelta(days=1)).date()
         explicit_date = True
-    elif "bugun" in low or "segodnya" in low:
+    elif "bugun" in low or "segodnya" in low or "today" in low:
         target_date = now.date()
         explicit_date = True
 
@@ -813,10 +845,14 @@ def parse_natural_plan(
 
     if time_parts is not None:
         hour, minute, has_leading_zero = time_parts
-        if any(w in low for w in ("kechqurun", "kechki", "tushdan keyin", "abeddan keyin", "vecher", "dnya", "dnem")):
+        if any(
+            w in low
+            for w in ("kechqurun", "kechki", "tushdan keyin", "abeddan keyin", "vecher", "dnya", "dnem",
+                      "evening", "afternoon", " pm")
+        ):
             if 1 <= hour <= 11:
                 hour += 12
-        elif any(w in low for w in ("ertalab", "saharda", "kechasi", "utrom", "utra", "noch")):
+        elif any(w in low for w in ("ertalab", "saharda", "kechasi", "utrom", "utra", "noch", "morning", " am")):
             if ("kechasi" in low or "noch" in low) and hour == 12:
                 hour = 0
         elif not has_leading_zero and 1 <= hour <= 7:

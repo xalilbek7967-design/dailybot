@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
     full_name TEXT NOT NULL DEFAULT '',
     username TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    lang TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_created_at
@@ -89,8 +90,11 @@ CREATE TABLE IF NOT EXISTS {s}.users (
     user_id BIGINT PRIMARY KEY,
     full_name TEXT NOT NULL DEFAULT '',
     username TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    lang TEXT
 );
+
+ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS lang TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_users_created_at
     ON {s}.users (created_at);
@@ -237,6 +241,11 @@ class _SqliteBackend:
                     )
                 if "event_time" not in cols:
                     await conn.execute("ALTER TABLE daily_plans ADD COLUMN event_time TEXT")
+            cursor = await conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
+            if await cursor.fetchone() is not None:
+                cursor = await conn.execute("PRAGMA table_info(users)")
+                if "lang" not in {row[1] for row in await cursor.fetchall()}:
+                    await conn.execute("ALTER TABLE users ADD COLUMN lang TEXT")
             await conn.executescript(_SQLITE_SCHEMA)
             await conn.commit()
         except Exception:
@@ -414,6 +423,7 @@ class Database:
         self.db_path = db_path
         self.is_postgres = bool(database_url)
         self._settings_cache: dict[str, str | None] = {}
+        self._lang_cache: dict[int, str | None] = {}
         self._b: _SqliteBackend | _PostgresBackend = (
             _PostgresBackend(database_url, schema) if database_url else _SqliteBackend(db_path)
         )
@@ -434,6 +444,25 @@ class Database:
     ) -> bool:
         """Insert or update user metadata. Returns True if the user is new."""
         return await self._b.ensure_user(user_id, full_name, username, created_at)
+
+    async def get_user_lang(self, user_id: int) -> str | None:
+        """Language the user picked (None if never chosen). Cached: read on every update."""
+        if user_id in self._lang_cache:
+            return self._lang_cache[user_id]
+        row = await self._b.fetchone("SELECT lang FROM users WHERE user_id = ?", (user_id,))
+        lang = str(row[0]) if row and row[0] else None
+        self._lang_cache[user_id] = lang
+        return lang
+
+    async def set_user_lang(self, user_id: int, lang: str, created_at: str) -> None:
+        await self._b.execute(
+            """
+            INSERT INTO users (user_id, created_at, lang) VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET lang = excluded.lang
+            """,
+            (user_id, created_at, lang),
+        )
+        self._lang_cache[user_id] = lang
 
     async def get_setting(self, key: str) -> str | None:
         if key in self._settings_cache:

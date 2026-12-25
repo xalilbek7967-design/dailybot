@@ -37,18 +37,34 @@ from bot.voice import analyze_telegram_voice
 router = Router()
 
 
-def _format_summary_text(summary: BalanceSummary, period_label: str) -> str:
+def _format_summary_text(
+    summary: BalanceSummary,
+    period_label: str,
+    today_summary: BalanceSummary | None = None,
+    today_iso: str | None = None,
+) -> str:
     lines = [
         f"📊 <b>Moliyaviy hisobot — {html.escape(period_label)}</b>\n",
         f"🟢 Jami kirim: <b>{format_money(summary.total_income)}</b>",
         f"🔴 Jami chiqim: <b>{format_money(summary.total_expense)}</b>",
         f"💼 Qoldiq balans: <b>{format_money(summary.balance)}</b>",
     ]
-    if summary.expense_by_category:
-        lines.append("\n<b>Chiqimlar (kategoriyalar):</b>")
-        for cat, amount in summary.expense_by_category[:8]:
-            pct = (amount / summary.total_expense * 100) if summary.total_expense > 0 else 0
-            lines.append(f"• {html.escape(cat)}: {format_money(amount)} ({pct:.1f}%)")
+    exp_source = today_summary if today_summary is not None else summary
+    exp_title = (
+        f"Chiqimlar (bugun — {html.escape(today_iso)}):"
+        if today_summary is not None and today_iso
+        else "Chiqimlar (bugun):"
+        if today_summary is not None
+        else "Chiqimlar (kategoriyalar):"
+    )
+    if today_summary is not None or exp_source.expense_by_category:
+        lines.append(f"\n<b>{exp_title}</b>")
+        if exp_source.expense_by_category:
+            for cat, amount in exp_source.expense_by_category[:8]:
+                pct = (amount / exp_source.total_expense * 100) if exp_source.total_expense > 0 else 0
+                lines.append(f"• {html.escape(cat)}: {format_money(amount)} ({pct:.1f}%)")
+        else:
+            lines.append("• Bugun chiqim yo'q")
     if summary.income_by_category:
         lines.append("\n<b>Kirimlar (kategoriyalar):</b>")
         for cat, amount in summary.income_by_category[:6]:
@@ -316,30 +332,36 @@ async def receive_note_and_save(
     )
 
 
+async def _build_balance_report(db: Database, user_id: int, period_key: str, today) -> str:
+    start_iso, end_iso, label = period_bounds(period_key, today)
+    today_iso = today.isoformat()
+    if period_key == "today":
+        summary = await db.get_balance_summary(user_id, start_iso, end_iso)
+        today_summary = summary
+    else:
+        summary, today_summary = await asyncio.gather(
+            db.get_balance_summary(user_id, start_iso, end_iso),
+            db.get_balance_summary(user_id, today_iso, today_iso),
+        )
+    return _format_summary_text(summary, label, today_summary=today_summary, today_iso=today_iso)
+
+
 @router.message(Command("balans"))
 @router.message(F.text == BTN_BALANCE)
 async def show_balance(message: Message, state: FSMContext, db: Database, config: Config) -> None:
     await state.clear()
     today = local_now(config.tz).date()
-    start_iso, end_iso, label = period_bounds("month", today)
-    summary = await db.get_balance_summary(message.from_user.id, start_iso, end_iso)
-    await message.answer(
-        _format_summary_text(summary, label),
-        reply_markup=balance_actions_keyboard("month"),
-    )
+    text = await _build_balance_report(db, message.from_user.id, "month", today)
+    await message.answer(text, reply_markup=balance_actions_keyboard("month"))
 
 
 @router.callback_query(F.data.startswith("bal:"))
 async def cb_balance_period(callback: CallbackQuery, db: Database, config: Config) -> None:
     period_key = callback.data.split(":", 1)[1]
     today = local_now(config.tz).date()
-    start_iso, end_iso, label = period_bounds(period_key, today)
-    summary = await db.get_balance_summary(callback.from_user.id, start_iso, end_iso)
+    text = await _build_balance_report(db, callback.from_user.id, period_key, today)
     if callback.message:
-        await callback.message.edit_text(
-            _format_summary_text(summary, label),
-            reply_markup=balance_actions_keyboard(period_key),
-        )
+        await callback.message.edit_text(text, reply_markup=balance_actions_keyboard(period_key))
     await callback.answer()
 
 

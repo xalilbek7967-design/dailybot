@@ -5,7 +5,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
+from aiogram.types import CallbackQuery, Message, User
 
 from bot.config import Config
 from bot.db import Database
@@ -15,9 +15,9 @@ from bot.keyboards import (
     BTN_HELP,
     BTN_LANG,
     help_keyboard,
-    inline_cancel_button,
     language_keyboard,
     main_menu_keyboard,
+    reset_options_keyboard,
 )
 from bot.utils import local_now
 
@@ -111,13 +111,25 @@ async def cb_cancel(callback: CallbackQuery, state: FSMContext, lang: str) -> No
 @router.message(Command("reset"))
 async def cmd_reset(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
-    markup = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=t("btn_reset_yes", lang), callback_data="reset:confirm")],
-            [inline_cancel_button(lang)],
-        ]
-    )
-    await message.answer(t("reset_confirm", lang), reply_markup=markup)
+    await message.answer(t("reset_confirm", lang), reply_markup=reset_options_keyboard(lang))
+
+
+@router.callback_query(F.data == "reset:tx")
+async def cb_reset_tx_only(callback: CallbackQuery, state: FSMContext, db: Database, lang: str) -> None:
+    await state.clear()
+    tx_count = await db.clear_user_transactions(callback.from_user.id)
+    if callback.message:
+        await callback.message.edit_text(t("reset_tx_done", lang, tx=tx_count))
+    await callback.answer(t("reset_toast", lang))
+
+
+@router.callback_query(F.data == "reset:done_plans")
+async def cb_reset_done_plans(callback: CallbackQuery, state: FSMContext, db: Database, lang: str) -> None:
+    await state.clear()
+    plan_count = await db.clear_done_plans(callback.from_user.id)
+    if callback.message:
+        await callback.message.edit_text(t("clean_done_result", lang, count=plan_count))
+    await callback.answer(t("reset_toast", lang))
 
 
 @router.callback_query(F.data == "reset:confirm")

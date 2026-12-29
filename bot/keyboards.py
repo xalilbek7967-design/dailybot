@@ -19,6 +19,7 @@ BTN_BALANCE = i18n.variants("btn_balance")
 BTN_PLANS = i18n.variants("btn_plans")
 BTN_CANCEL = i18n.variants("btn_cancel")
 BTN_SKIP = i18n.variants("btn_skip")
+BTN_BACK = i18n.variants("btn_back")
 BTN_HELP = i18n.variants("btn_help")
 BTN_LANG = i18n.variants("btn_lang")
 BTN_SUPPORT_END = i18n.variants("btn_support_end")
@@ -29,6 +30,7 @@ MAIN_MENU_BUTTONS: frozenset[str] = frozenset().union(
     BTN_BALANCE,
     BTN_PLANS,
     BTN_CANCEL,
+    BTN_BACK,
     BTN_HELP,
     BTN_LANG,
     BTN_SUPPORT_END,
@@ -80,11 +82,19 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def cancel_keyboard(allow_skip: bool = False, lang: str = DEFAULT_LANG) -> ReplyKeyboardMarkup:
+def cancel_keyboard(
+    allow_skip: bool = False,
+    lang: str = DEFAULT_LANG,
+    allow_back: bool = False,
+) -> ReplyKeyboardMarkup:
     rows: list[list[KeyboardButton]] = []
     if allow_skip:
         rows.append([KeyboardButton(text=t("btn_skip", lang))])
-    rows.append([KeyboardButton(text=t("btn_cancel", lang))])
+    bottom_row: list[KeyboardButton] = []
+    if allow_back:
+        bottom_row.append(KeyboardButton(text=t("btn_back", lang)))
+    bottom_row.append(KeyboardButton(text=t("btn_cancel", lang)))
+    rows.append(bottom_row)
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
@@ -132,24 +142,82 @@ def categories_keyboard(tx_type: str, lang: str = DEFAULT_LANG) -> InlineKeyboar
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def balance_actions_keyboard(period_key: str = "month", lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+def _period_btn_text(key: str, active_key: str, label_key: str, lang: str) -> str:
+    text = t(label_key, lang)
+    return f"✅ {text}" if key == active_key else text
+
+
+def balance_actions_keyboard(
+    period_key: str = "month",
+    lang: str = DEFAULT_LANG,
+    has_cycle_start: bool = False,
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=_period_btn_text("month", period_key, "btn_period_month", lang),
+                callback_data="bal:month",
+            ),
+            InlineKeyboardButton(
+                text=_period_btn_text("prev_month", period_key, "btn_period_prev_month", lang),
+                callback_data="bal:prev_month",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=_period_btn_text("today", period_key, "btn_period_today", lang),
+                callback_data="bal:today",
+            ),
+            InlineKeyboardButton(
+                text=_period_btn_text("30days", period_key, "btn_period_30", lang),
+                callback_data="bal:30days",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=_period_btn_text("all", period_key, "btn_period_all", lang),
+                callback_data="bal:all",
+            ),
+            InlineKeyboardButton(text=t("btn_recent", lang), callback_data="tx:recent"),
+        ],
+        [
+            InlineKeyboardButton(
+                text=t("btn_excel", lang),
+                callback_data=f"excel:{period_key}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=t("btn_new_cycle", lang),
+                callback_data="bal:new_cycle",
+            ),
+        ],
+    ]
+    if has_cycle_start:
+        rows.append(
+            [InlineKeyboardButton(text=t("btn_restore_cycle", lang), callback_data="bal:restore_cycle")]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def new_cycle_confirm_keyboard(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(text=t("btn_period_month", lang), callback_data="bal:month"),
-                InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="bal:today"),
-            ],
-            [
-                InlineKeyboardButton(text=t("btn_period_30", lang), callback_data="bal:30days"),
-                InlineKeyboardButton(text=t("btn_period_all", lang), callback_data="bal:all"),
-            ],
-            [
-                InlineKeyboardButton(text=t("btn_recent", lang), callback_data="tx:recent"),
-                InlineKeyboardButton(
-                    text=t("btn_excel", lang),
-                    callback_data=f"excel:{period_key}",
-                ),
-            ],
+            [InlineKeyboardButton(text=t("btn_excel_backup_first", lang), callback_data="excel:all")],
+            [InlineKeyboardButton(text=t("btn_new_cycle_yes", lang), callback_data="bal:new_cycle_confirm")],
+            [inline_cancel_button(lang)],
+        ]
+    )
+
+
+def reset_options_keyboard(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("btn_excel_backup_first", lang), callback_data="excel:all")],
+            [InlineKeyboardButton(text=t("btn_reset_tx_only", lang), callback_data="reset:tx")],
+            [InlineKeyboardButton(text=t("btn_reset_done_plans", lang), callback_data="reset:done_plans")],
+            [InlineKeyboardButton(text=t("btn_reset_yes", lang), callback_data="reset:confirm")],
+            [inline_cancel_button(lang)],
         ]
     )
 
@@ -159,38 +227,70 @@ def excel_period_keyboard(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(text=t("btn_period_month", lang), callback_data="excel:month"),
-                InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="excel:today"),
+                InlineKeyboardButton(text=t("btn_period_prev_month", lang), callback_data="excel:prev_month"),
             ],
             [
+                InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="excel:today"),
                 InlineKeyboardButton(text=t("btn_period_30", lang), callback_data="excel:30days"),
+            ],
+            [
                 InlineKeyboardButton(text=t("btn_period_all", lang), callback_data="excel:all"),
             ],
         ]
     )
 
 
-def plans_filter_keyboard(today_iso: str, tomorrow_iso: str, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+def plans_filter_keyboard(
+    today_iso: str,
+    tomorrow_iso: str,
+    lang: str = DEFAULT_LANG,
+    overdue_count: int = 0,
+    done_count: int = 0,
+    digest_enabled: bool = False,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(text=t("btn_period_today", lang), callback_data=f"pview:{today_iso}"),
+            InlineKeyboardButton(text=t("btn_plans_tomorrow", lang), callback_data=f"pview:{tomorrow_iso}"),
+            InlineKeyboardButton(text=t("btn_plans_all", lang), callback_data="pview:all"),
+        ],
+        [InlineKeyboardButton(text=t("btn_plan_new", lang), callback_data="pnew:start")],
+    ]
+    if overdue_count > 0:
+        rows.append(
             [
-                InlineKeyboardButton(text=t("btn_period_today", lang), callback_data=f"pview:{today_iso}"),
-                InlineKeyboardButton(text=t("btn_plans_tomorrow", lang), callback_data=f"pview:{tomorrow_iso}"),
-                InlineKeyboardButton(text=t("btn_plans_all", lang), callback_data="pview:all"),
-            ],
-            [InlineKeyboardButton(text=t("btn_plan_new", lang), callback_data="pnew:start")],
-        ]
-    )
+                InlineKeyboardButton(
+                    text=t("btn_move_overdue", lang, count=overdue_count),
+                    callback_data="pmove:overdue",
+                )
+            ]
+        )
+    if done_count > 0:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=t("btn_clean_done", lang, count=done_count),
+                    callback_data="pclean:done",
+                )
+            ]
+        )
+    digest_key = "btn_digest_on" if digest_enabled else "btn_digest_off"
+    rows.append([InlineKeyboardButton(text=t(digest_key, lang), callback_data="pdigest:toggle")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def plan_item_keyboard(plan: DailyPlan, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     done_text = t("btn_plan_undone", lang) if plan.is_done else t("btn_plan_done", lang)
-    row1 = [
-        InlineKeyboardButton(text=done_text, callback_data=f"ptoggle:{plan.id}"),
-        InlineKeyboardButton(text=t("btn_plan_remind", lang), callback_data=f"premind:{plan.id}"),
-        InlineKeyboardButton(text=t("btn_plan_edit", lang), callback_data=f"pedit:{plan.id}"),
-        InlineKeyboardButton(text="🗑", callback_data=f"pdel:{plan.id}"),
+    rows = [
+        [
+            InlineKeyboardButton(text=done_text, callback_data=f"ptoggle:{plan.id}"),
+            InlineKeyboardButton(text=t("btn_plan_remind", lang), callback_data=f"premind:{plan.id}"),
+        ],
+        [
+            InlineKeyboardButton(text=t("btn_plan_edit", lang), callback_data=f"pedit:{plan.id}"),
+            InlineKeyboardButton(text=t("btn_plan_delete", lang), callback_data=f"pdel:{plan.id}"),
+        ],
     ]
-    rows = [row1]
     if plan.telegram_file_id:
         rows.append(
             [InlineKeyboardButton(text=t("btn_plan_play", lang), callback_data=f"pplay:{plan.id}")]

@@ -419,7 +419,7 @@ def classify_category(tx_type: str, text: str) -> str:
                     return category
             elif kw in low:
                 return category
-    return "➕ Boshqa kirim" if tx_type == "income" else "🎉 Dam olish / Boshqa"
+    return "➕ Boshqa kirim" if tx_type == "income" else "📌 Boshqa chiqim"
 
 
 _SHOP_FROM_WORDS = (
@@ -469,7 +469,7 @@ def _infer_tx_type(clause: str, fallback_type: str | None = None) -> str | None:
         if has_person_from:
             return "income"
         expense_cat = classify_category("expense", low)
-        if expense_cat != "🎉 Dam olish / Boshqa":
+        if expense_cat not in ("🎉 Dam olish / Boshqa", "📌 Boshqa chiqim"):
             return "expense"
         return "income"
 

@@ -183,14 +183,46 @@ def period_bounds(
     """Return (start_iso_date, end_iso_date, human_label) for a named period."""
     if period_key == "today":
         iso = today.isoformat()
-        return iso, iso, t("period_today", lang, date=iso)
+        return iso, iso, t("period_today", lang, date=format_date_display(iso, lang=lang))
     if period_key == "month":
         start = today.replace(day=1).isoformat()
         return start, today.isoformat(), t("period_month", lang, month=today.strftime("%Y-%m"))
+    if period_key == "prev_month":
+        last_prev = today.replace(day=1) - timedelta(days=1)
+        first_prev = last_prev.replace(day=1)
+        return (
+            first_prev.isoformat(),
+            last_prev.isoformat(),
+            t("period_prev_month", lang, month=first_prev.strftime("%Y-%m")),
+        )
     if period_key == "30days":
         start = (today - timedelta(days=29)).isoformat()
-        return start, today.isoformat(), t("period_30", lang, start=start, end=today.isoformat())
+        return (
+            start,
+            today.isoformat(),
+            t(
+                "period_30",
+                lang,
+                start=format_date_display(start, lang=lang),
+                end=format_date_display(today.isoformat(), lang=lang),
+            ),
+        )
     return None, None, t("period_all", lang)
+
+
+def format_date_display(iso_date: str, today: date | None = None, lang: str = DEFAULT_LANG) -> str:
+    """Format 'YYYY-MM-DD' as friendly 'DD.MM.YYYY' (with Bugun/Ertaga tag when `today` is given)."""
+    try:
+        parsed = date.fromisoformat(iso_date[:10])
+    except ValueError:
+        return iso_date
+    formatted = parsed.strftime("%d.%m.%Y")
+    if today is not None:
+        if parsed == today:
+            return f"{formatted} ({t('date_today_tag', lang)})"
+        if parsed == today + timedelta(days=1):
+            return f"{formatted} ({t('date_tomorrow_tag', lang)})"
+    return formatted
 
 
 _bg_tasks: set[asyncio.Task] = set()

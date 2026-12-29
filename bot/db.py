@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS users (
     full_name TEXT NOT NULL DEFAULT '',
     username TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
-    lang TEXT
+    lang TEXT,
+    cycle_start TEXT,
+    daily_digest INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_created_at
@@ -91,10 +93,14 @@ CREATE TABLE IF NOT EXISTS {s}.users (
     full_name TEXT NOT NULL DEFAULT '',
     username TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
-    lang TEXT
+    lang TEXT,
+    cycle_start TEXT,
+    daily_digest INTEGER NOT NULL DEFAULT 0
 );
 
 ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS lang TEXT;
+ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS cycle_start TEXT;
+ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS daily_digest INTEGER NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_users_created_at
     ON {s}.users (created_at);
@@ -244,8 +250,13 @@ class _SqliteBackend:
             cursor = await conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
             if await cursor.fetchone() is not None:
                 cursor = await conn.execute("PRAGMA table_info(users)")
-                if "lang" not in {row[1] for row in await cursor.fetchall()}:
+                user_cols = {row[1] for row in await cursor.fetchall()}
+                if "lang" not in user_cols:
                     await conn.execute("ALTER TABLE users ADD COLUMN lang TEXT")
+                if "cycle_start" not in user_cols:
+                    await conn.execute("ALTER TABLE users ADD COLUMN cycle_start TEXT")
+                if "daily_digest" not in user_cols:
+                    await conn.execute("ALTER TABLE users ADD COLUMN daily_digest INTEGER NOT NULL DEFAULT 0")
             await conn.executescript(_SQLITE_SCHEMA)
             await conn.commit()
         except Exception:
@@ -424,6 +435,7 @@ class Database:
         self.is_postgres = bool(database_url)
         self._settings_cache: dict[str, str | None] = {}
         self._lang_cache: dict[int, str | None] = {}
+        self._cycle_cache: dict[int, str | None] = {}
         self._b: _SqliteBackend | _PostgresBackend = (
             _PostgresBackend(database_url, schema) if database_url else _SqliteBackend(db_path)
         )
@@ -452,6 +464,42 @@ class Database:
         row = await self._b.fetchone("SELECT lang FROM users WHERE user_id = ?", (user_id,))
         lang = str(row[0]) if row and row[0] else None
         self._lang_cache[user_id] = lang
+
+    async def get_user_cycle_start(self, user_id: int) -> str | None:
+        """Timestamp when user started a new balance cycle (None = calendar month)."""
+        if user_id in self._cycle_cache:
+            return self._cycle_cache[user_id]
+        row = await self._b.fetchone("SELECT cycle_start FROM users WHERE user_id = ?", (user_id,))
+        val = str(row[0]) if row and row[0] else None
+        self._cycle_cache[user_id] = val
+        return val
+
+    async def set_user_cycle_start(self, user_id: int, cycle_start: str | None, created_at: str) -> None:
+        await self._b.execute(
+            """
+            INSERT INTO users (user_id, created_at, cycle_start) VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET cycle_start = excluded.cycle_start
+            """,
+            (user_id, created_at, cycle_start),
+        )
+        self._cycle_cache[user_id] = cycle_start
+
+    async def get_user_daily_digest(self, user_id: int) -> bool:
+        row = await self._b.fetchone("SELECT daily_digest FROM users WHERE user_id = ?", (user_id,))
+        return bool(row and row[0])
+
+    async def set_user_daily_digest(self, user_id: int, enabled: bool, created_at: str) -> None:
+        await self._b.execute(
+            """
+            INSERT INTO users (user_id, created_at, daily_digest) VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET daily_digest = excluded.daily_digest
+            """,
+            (user_id, created_at, 1 if enabled else 0),
+        )
+
+    async def get_digest_user_ids(self) -> list[int]:
+        rows = await self._b.fetchall("SELECT user_id FROM users WHERE daily_digest = 1")
+        return [int(r[0]) for r in rows]
         return lang
 
     async def set_user_lang(self, user_id: int, lang: str, created_at: str) -> None:
@@ -463,6 +511,42 @@ class Database:
             (user_id, created_at, lang),
         )
         self._lang_cache[user_id] = lang
+
+    async def get_user_cycle_start(self, user_id: int) -> str | None:
+        """Timestamp when user started a new balance cycle (None = calendar month)."""
+        if user_id in self._cycle_cache:
+            return self._cycle_cache[user_id]
+        row = await self._b.fetchone("SELECT cycle_start FROM users WHERE user_id = ?", (user_id,))
+        val = str(row[0]) if row and row[0] else None
+        self._cycle_cache[user_id] = val
+        return val
+
+    async def set_user_cycle_start(self, user_id: int, cycle_start: str | None, created_at: str) -> None:
+        await self._b.execute(
+            """
+            INSERT INTO users (user_id, created_at, cycle_start) VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET cycle_start = excluded.cycle_start
+            """,
+            (user_id, created_at, cycle_start),
+        )
+        self._cycle_cache[user_id] = cycle_start
+
+    async def get_user_daily_digest(self, user_id: int) -> bool:
+        row = await self._b.fetchone("SELECT daily_digest FROM users WHERE user_id = ?", (user_id,))
+        return bool(row and row[0])
+
+    async def set_user_daily_digest(self, user_id: int, enabled: bool, created_at: str) -> None:
+        await self._b.execute(
+            """
+            INSERT INTO users (user_id, created_at, daily_digest) VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET daily_digest = excluded.daily_digest
+            """,
+            (user_id, created_at, 1 if enabled else 0),
+        )
+
+    async def get_digest_user_ids(self) -> list[int]:
+        rows = await self._b.fetchall("SELECT user_id FROM users WHERE daily_digest = 1")
+        return [int(r[0]) for r in rows]
 
     async def get_setting(self, key: str) -> str | None:
         if key in self._settings_cache:
@@ -799,7 +883,42 @@ class Database:
         """Delete all transactions and daily plans for the user; return deleted counts."""
         tx_count = await self._b.execute("DELETE FROM transactions WHERE user_id = ?", (user_id,))
         plan_count = await self._b.execute("DELETE FROM daily_plans WHERE user_id = ?", (user_id,))
+        await self._b.execute("UPDATE users SET cycle_start = NULL WHERE user_id = ?", (user_id,))
+        self._cycle_cache[user_id] = None
         return tx_count, plan_count
+
+    async def clear_user_transactions(self, user_id: int) -> int:
+        """Delete only transactions for the user (daily plans are preserved)."""
+        tx_count = await self._b.execute("DELETE FROM transactions WHERE user_id = ?", (user_id,))
+        await self._b.execute("UPDATE users SET cycle_start = NULL WHERE user_id = ?", (user_id,))
+        self._cycle_cache[user_id] = None
+        return tx_count
+
+    async def clear_done_plans(self, user_id: int) -> int:
+        """Delete completed daily plans for the user."""
+        return await self._b.execute(
+            "DELETE FROM daily_plans WHERE user_id = ? AND is_done = 1", (user_id,)
+        )
+
+    async def count_done_plans(self, user_id: int) -> int:
+        row = await self._b.fetchone(
+            "SELECT COUNT(*) FROM daily_plans WHERE user_id = ? AND is_done = 1", (user_id,)
+        )
+        return int(row[0]) if row and row[0] is not None else 0
+
+    async def count_overdue_undone_plans(self, user_id: int, today_iso: str) -> int:
+        row = await self._b.fetchone(
+            "SELECT COUNT(*) FROM daily_plans WHERE user_id = ? AND is_done = 0 AND plan_date < ?",
+            (user_id, today_iso),
+        )
+        return int(row[0]) if row and row[0] is not None else 0
+
+    async def move_overdue_plans_to_date(self, user_id: int, today_iso: str) -> int:
+        """Carry over unfinished plans from previous days to today."""
+        return await self._b.execute(
+            "UPDATE daily_plans SET plan_date = ? WHERE user_id = ? AND is_done = 0 AND plan_date < ?",
+            (today_iso, user_id, today_iso),
+        )
 
     async def update_plan_text(self, user_id: int, plan_id: int, text_content: str) -> bool:
         """Update the text content of an existing plan owned by the user."""

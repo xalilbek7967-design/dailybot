@@ -3,9 +3,10 @@ from __future__ import annotations
 import html
 import logging
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -26,22 +27,23 @@ from bot.keyboards import (
 from bot.nlp import parse_natural_plan
 from bot.states import PlanForm, ReminderEditForm
 from bot.transcription import transcribe_telegram_audio
-from bot.utils import delayed_loading_message, local_now, parse_reminder_time
+from bot.utils import delayed_loading_message, format_date_display, local_now, parse_reminder_time
 from bot.voice import analyze_telegram_voice
 
 logger = logging.getLogger(__name__)
 router = Router()
 
 
-def _format_plan_text(plan: DailyPlan, lang: str = DEFAULT_LANG) -> str:
+def _format_plan_text(plan: DailyPlan, lang: str = DEFAULT_LANG, today: date | None = None) -> str:
     status_icon = "✅" if plan.is_done else "⏳"
     kind_key = {"text": "kind_text", "voice": "kind_voice", "audio": "kind_audio"}.get(plan.kind)
     kind_label = t(kind_key, lang) if kind_key else plan.kind
     time_part = f" <b>{html.escape(plan.event_time)}</b>" if plan.event_time else ""
+    date_label = format_date_display(plan.plan_date, today=today, lang=lang)
     lines = [
-        f"{status_icon} <b>{kind_label}</b> (#{plan.id})",
+        f"{status_icon} <b>{kind_label}</b>",
         t("plan_category_line", lang, category=html.escape(i18n.category(plan.category, lang))),
-        t("plan_date_line", lang, date=html.escape(plan.plan_date), time=time_part),
+        t("plan_date_line", lang, date=html.escape(date_label), time=time_part),
     ]
     if plan.text_content:
         lines.append(f"📌 {html.escape(plan.text_content)}")
@@ -49,7 +51,8 @@ def _format_plan_text(plan: DailyPlan, lang: str = DEFAULT_LANG) -> str:
         lines.append(t("plan_transcript_line", lang, text=html.escape(plan.transcript)))
     if plan.remind_at:
         remind_state = t("plan_reminder_sent" if plan.reminded else "plan_reminder_auto", lang)
-        lines.append(t("plan_reminder_line", lang, time=html.escape(plan.remind_at), state=remind_state))
+        remind_display = f"{format_date_display(plan.remind_at[:10], lang=lang)} {plan.remind_at[11:16]}"
+        lines.append(t("plan_reminder_line", lang, time=html.escape(remind_display), state=remind_state))
     return "\n".join(lines)
 
 
@@ -69,11 +72,25 @@ async def _send_plans_list(
         user_id=user_id,
         plan_date=None if filter_date == "all" else filter_date,
     )
-    title = t("plans_all_title", lang) if filter_date == "all" else t("plans_date_title", lang, date=filter_date)
+    overdue_count = await db.count_overdue_undone_plans(user_id, today_iso)
+    done_count = await db.count_done_plans(user_id)
+    digest_enabled = await db.get_user_daily_digest(user_id)
+    title = (
+        t("plans_all_title", lang)
+        if filter_date == "all"
+        else t("plans_date_title", lang, date=format_date_display(filter_date or today_iso, today=today, lang=lang))
+    )
 
     await target_message.answer(
         t("plans_list_header", lang, title=html.escape(title), count=len(plans)),
-        reply_markup=plans_filter_keyboard(today_iso, tomorrow_iso, lang),
+        reply_markup=plans_filter_keyboard(
+            today_iso,
+            tomorrow_iso,
+            lang,
+            overdue_count=overdue_count,
+            done_count=done_count,
+            digest_enabled=digest_enabled,
+        ),
     )
 
     if not plans:
@@ -82,9 +99,11 @@ async def _send_plans_list(
 
     for plan in plans[:15]:
         await target_message.answer(
-            _format_plan_text(plan, lang),
+            _format_plan_text(plan, lang, today=today),
             reply_markup=plan_item_keyboard(plan, lang),
         )
+    if len(plans) > 15:
+        await target_message.answer(t("plans_more_note", lang, extra=len(plans) - 15))
 
 
 @router.message(Command("rejalar"))
@@ -101,6 +120,54 @@ async def cb_view_plans(callback: CallbackQuery, db: Database, config: Config, l
     filter_key = callback.data.split(":", 1)[1]
     if callback.message:
         await _send_plans_list(callback.message, db, callback.from_user.id, config, filter_key, lang)
+
+
+@router.callback_query(F.data == "pmove:overdue")
+async def cb_move_overdue_plans(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
+    today_iso = local_now(config.tz).date().isoformat()
+    moved = await db.move_overdue_plans_to_date(callback.from_user.id, today_iso)
+    await callback.answer(t("moved_overdue_toast", lang, count=moved), show_alert=(moved == 0))
+    if moved > 0 and callback.message:
+        await _send_plans_list(callback.message, db, callback.from_user.id, config, today_iso, lang)
+
+
+@router.callback_query(F.data == "pclean:done")
+async def cb_clean_done_plans(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
+    deleted = await db.clear_done_plans(callback.from_user.id)
+    today_iso = local_now(config.tz).date().isoformat()
+    await callback.answer(t("clean_done_toast", lang, count=deleted), show_alert=(deleted == 0))
+    if deleted > 0 and callback.message:
+        await _send_plans_list(callback.message, db, callback.from_user.id, config, today_iso, lang)
+
+
+@router.callback_query(F.data == "pdigest:toggle")
+async def cb_toggle_daily_digest(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
+    now = local_now(config.tz)
+    today = now.date()
+    today_iso = today.isoformat()
+    tomorrow_iso = (today + timedelta(days=1)).isoformat()
+    current = await db.get_user_daily_digest(callback.from_user.id)
+    new_state = not current
+    await db.set_user_daily_digest(
+        callback.from_user.id, new_state, now.strftime("%Y-%m-%d %H:%M:%S")
+    )
+    overdue_count = await db.count_overdue_undone_plans(callback.from_user.id, today_iso)
+    done_count = await db.count_done_plans(callback.from_user.id)
+    if callback.message:
+        try:
+            await callback.message.edit_reply_markup(
+                reply_markup=plans_filter_keyboard(
+                    today_iso,
+                    tomorrow_iso,
+                    lang,
+                    overdue_count=overdue_count,
+                    done_count=done_count,
+                    digest_enabled=new_state,
+                )
+            )
+        except TelegramBadRequest:
+            pass
+    await callback.answer(t("digest_enabled_toast" if new_state else "digest_disabled_toast", lang), show_alert=True)
 
 
 @router.message(Command("reja"))
@@ -185,7 +252,9 @@ async def receive_plan_content(
         )
         await state.clear()
         await message.answer(t("plan_saved_auto", lang), reply_markup=main_menu_keyboard(lang))
-        await message.answer(_format_plan_text(plan, lang), reply_markup=plan_item_keyboard(plan, lang))
+        await message.answer(
+            _format_plan_text(plan, lang, today=now.date()), reply_markup=plan_item_keyboard(plan, lang)
+        )
         return
 
     # Otherwise ask optional reminder time
@@ -203,7 +272,7 @@ async def receive_plan_content(
             "plan_ask_reminder",
             lang,
             category=html.escape(i18n.category(parsed.category, lang)),
-            date=parsed.plan_date,
+            date=format_date_display(parsed.plan_date, today=now.date(), lang=lang),
         ),
         reply_markup=cancel_keyboard(True, lang),
     )
@@ -242,7 +311,9 @@ async def receive_plan_reminder(
     )
     await state.clear()
     await message.answer(t("plan_saved", lang), reply_markup=main_menu_keyboard(lang))
-    await message.answer(_format_plan_text(plan, lang), reply_markup=plan_item_keyboard(plan, lang))
+    await message.answer(
+        _format_plan_text(plan, lang, today=now.date()), reply_markup=plan_item_keyboard(plan, lang)
+    )
 
 
 @router.message(StateFilter(None), F.voice | F.audio)
@@ -304,7 +375,7 @@ async def smart_voice_or_audio_handler(
         remind_at=parsed_plan.remind_at,
     )
     await message.answer(
-        t("voice_plan_saved", lang) + _format_plan_text(plan, lang),
+        t("voice_plan_saved", lang) + _format_plan_text(plan, lang, today=now.date()),
         reply_markup=plan_item_keyboard(plan, lang),
     )
 
@@ -343,7 +414,7 @@ async def cb_play_plan_audio(callback: CallbackQuery, db: Database, lang: str) -
         await callback.answer(t("audio_not_found", lang), show_alert=True)
         return
 
-    caption = t("plan_audio_caption", lang, id=plan.id, date=plan.plan_date)
+    caption = t("plan_audio_caption", lang, id=plan.id, date=format_date_display(plan.plan_date, lang=lang))
     if callback.message:
         if plan.kind == "voice":
             await callback.message.answer_voice(plan.telegram_file_id, caption=caption)

@@ -48,7 +48,7 @@ Listen carefully and return JSON only.
      "qarz oldim" / "взял в долг" -> income "🤝 Qarz oldim";
      "qarz berdim" / "qarzimni qaytardim" / "дал в долг" / "вернул долг" -> expense "🤝 Qarz berdim";
      someone returned money they owed me ("qarzini qaytardi" / "вернули долг") -> income "🔄 Qarz qaytishi".
-   - Salary/avans/зарплата/аванс -> "💼 Oylik maosh". If nothing fits: "➕ Boshqa kirim" / "🎉 Dam olish / Boshqa".
+   - Salary/avans/зарплата/аванс -> "💼 Oylik maosh". If nothing fits: "➕ Boshqa kirim" / "📌 Boshqa chiqim".
 4. "plan_category" (plan only): best one from the plan list (exact enum string).
 {forced}
 Income categories: {income}

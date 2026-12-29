@@ -148,39 +148,33 @@ def _period_btn_text(key: str, active_key: str, label_key: str, lang: str) -> st
 
 
 def balance_actions_keyboard(
-    period_key: str = "month",
+    period_key: str = "today",
     lang: str = DEFAULT_LANG,
     has_cycle_start: bool = False,
 ) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                text=_period_btn_text("month", period_key, "btn_period_month", lang),
-                callback_data="bal:month",
-            ),
-            InlineKeyboardButton(
-                text=_period_btn_text("prev_month", period_key, "btn_period_prev_month", lang),
-                callback_data="bal:prev_month",
-            ),
-        ],
-        [
-            InlineKeyboardButton(
                 text=_period_btn_text("today", period_key, "btn_period_today", lang),
                 callback_data="bal:today",
             ),
             InlineKeyboardButton(
-                text=_period_btn_text("30days", period_key, "btn_period_30", lang),
-                callback_data="bal:30days",
+                text=_period_btn_text("month", period_key, "btn_period_month", lang),
+                callback_data="bal:month",
             ),
         ],
         [
             InlineKeyboardButton(
+                text=_period_btn_text("prev_month", period_key, "btn_period_prev_month", lang),
+                callback_data="bal:prev_month",
+            ),
+            InlineKeyboardButton(
                 text=_period_btn_text("all", period_key, "btn_period_all", lang),
                 callback_data="bal:all",
             ),
-            InlineKeyboardButton(text=t("btn_recent", lang), callback_data="tx:recent"),
         ],
         [
+            InlineKeyboardButton(text=t("btn_recent", lang), callback_data="tx:recent"),
             InlineKeyboardButton(
                 text=t("btn_excel", lang),
                 callback_data=f"excel:{period_key}",
@@ -226,14 +220,11 @@ def excel_period_keyboard(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text=t("btn_period_month", lang), callback_data="excel:month"),
-                InlineKeyboardButton(text=t("btn_period_prev_month", lang), callback_data="excel:prev_month"),
-            ],
-            [
                 InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="excel:today"),
-                InlineKeyboardButton(text=t("btn_period_30", lang), callback_data="excel:30days"),
+                InlineKeyboardButton(text=t("btn_period_month", lang), callback_data="excel:month"),
             ],
             [
+                InlineKeyboardButton(text=t("btn_period_prev_month", lang), callback_data="excel:prev_month"),
                 InlineKeyboardButton(text=t("btn_period_all", lang), callback_data="excel:all"),
             ],
         ]

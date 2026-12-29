@@ -195,19 +195,10 @@ def period_bounds(
             last_prev.isoformat(),
             t("period_prev_month", lang, month=first_prev.strftime("%Y-%m")),
         )
-    if period_key == "30days":
-        start = (today - timedelta(days=29)).isoformat()
-        return (
-            start,
-            today.isoformat(),
-            t(
-                "period_30",
-                lang,
-                start=format_date_display(start, lang=lang),
-                end=format_date_display(today.isoformat(), lang=lang),
-            ),
-        )
-    return None, None, t("period_all", lang)
+    if period_key == "all":
+        return None, None, t("period_all", lang)
+    iso = today.isoformat()
+    return iso, iso, t("period_today", lang, date=format_date_display(iso, lang=lang))
 
 
 def format_date_display(iso_date: str, today: date | None = None, lang: str = DEFAULT_LANG) -> str:

@@ -15,7 +15,7 @@ from aiogram.types import (
 )
 
 from bot.config import Config, EXPENSE_CATEGORIES, INCOME_CATEGORIES
-from bot.db import BalanceSummary, Database, summarize_transactions
+from bot.db import BalanceSummary, Database, Transaction, summarize_transactions
 from bot.excel_export import build_finance_excel
 from bot.i18n import DEFAULT_LANG, i18n, t
 from bot.keyboards import (
@@ -95,6 +95,7 @@ def _format_summary_text(
     lang: str = DEFAULT_LANG,
     cycle_start: str | None = None,
     is_today: bool = False,
+    today_txs: list[Transaction] | None = None,
 ) -> str:
     money = lambda amount: format_money(amount, lang)  # noqa: E731
     lines = [
@@ -113,14 +114,27 @@ def _format_summary_text(
         lines.append(
             t("summary_today_expense_line", lang, amount=money(today_summary.total_expense))
         )
+    if is_today:
+        lines.append(f"\n<b>{t('summary_today_tx_list', lang)}</b>")
+        if today_txs:
+            ordered = list(reversed(today_txs[:25]))
+            for tx in ordered:
+                sign = "🟢 +" if tx.tx_type == "income" else "🔴 -"
+                time_part = tx.created_at[11:16] if len(tx.created_at) >= 16 else ""
+                note_part = f" — <i>{html.escape(tx.note)}</i>" if tx.note else ""
+                lines.append(
+                    f"• {time_part} | {sign}{money(tx.amount)} | "
+                    f"{html.escape(i18n.category(tx.category, lang))}{note_part}"
+                )
+            if len(today_txs) > 25:
+                lines.append(t("summary_today_tx_more", lang, extra=len(today_txs) - 25))
+        else:
+            lines.append(t("summary_no_tx_today", lang))
     if summary.expense_by_category:
         lines.append(f"\n<b>{t('summary_exp_cats', lang)}</b>")
         for cat, amount in summary.expense_by_category[:8]:
             pct = (amount / summary.total_expense * 100) if summary.total_expense > 0 else 0
             lines.append(f"• {html.escape(i18n.category(cat, lang))}: {money(amount)} ({pct:.1f}%)")
-    elif is_today and today_iso:
-        lines.append(f"\n<b>{t('summary_exp_today_date', lang, date=html.escape(format_date_display(today_iso, lang=lang)))}</b>")
-        lines.append(t("summary_no_exp_today", lang))
     if summary.income_by_category:
         lines.append(f"\n<b>{t('summary_inc_cats', lang)}</b>")
         for cat, amount in summary.income_by_category[:6]:
@@ -421,12 +435,16 @@ async def receive_note_and_save(
 async def _build_balance_report(
     db: Database, user_id: int, period_key: str, today, lang: str
 ) -> tuple[str, bool]:
+    if period_key not in ("today", "month", "prev_month", "all"):
+        period_key = "today"
     start_iso, end_iso, label = period_bounds(period_key, today, lang)
     cycle_start = await db.get_user_cycle_start(user_id)
     eff_start, active_cycle = _effective_start(period_key, start_iso, cycle_start)
     today_iso = today.isoformat()
+    today_txs: list[Transaction] | None = None
     if period_key == "today":
-        summary = await db.get_balance_summary(user_id, eff_start, end_iso)
+        today_txs = await db.get_transactions(user_id, eff_start, end_iso)
+        summary = summarize_transactions(today_txs)
         today_summary = None
     elif period_key == "prev_month":
         summary = await db.get_balance_summary(user_id, eff_start, end_iso)
@@ -445,6 +463,7 @@ async def _build_balance_report(
         lang=lang,
         cycle_start=active_cycle,
         is_today=(period_key == "today"),
+        today_txs=today_txs,
     )
     return text, bool(cycle_start)
 
@@ -454,8 +473,8 @@ async def _build_balance_report(
 async def show_balance(message: Message, state: FSMContext, db: Database, config: Config, lang: str) -> None:
     await state.clear()
     today = local_now(config.tz).date()
-    text, has_cycle = await _build_balance_report(db, message.from_user.id, "month", today, lang)
-    await message.answer(text, reply_markup=balance_actions_keyboard("month", lang, has_cycle_start=has_cycle))
+    text, has_cycle = await _build_balance_report(db, message.from_user.id, "today", today, lang)
+    await message.answer(text, reply_markup=balance_actions_keyboard("today", lang, has_cycle_start=has_cycle))
 
 
 @router.callback_query(F.data == "bal:new_cycle")
@@ -474,7 +493,7 @@ async def cb_new_cycle_confirm(callback: CallbackQuery, db: Database, config: Co
     if callback.message:
         markup = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text=t("btn_period_month", lang), callback_data="bal:month")],
+                [InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="bal:today")],
                 [InlineKeyboardButton(text=t("btn_restore_cycle", lang), callback_data="bal:restore_cycle")],
             ]
         )
@@ -489,11 +508,11 @@ async def cb_new_cycle_confirm(callback: CallbackQuery, db: Database, config: Co
 async def cb_restore_cycle(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
     now = local_now(config.tz)
     await db.set_user_cycle_start(callback.from_user.id, None, now.strftime("%Y-%m-%d %H:%M:%S"))
-    text, has_cycle = await _build_balance_report(db, callback.from_user.id, "month", now.date(), lang)
+    text, has_cycle = await _build_balance_report(db, callback.from_user.id, "today", now.date(), lang)
     if callback.message:
         try:
             await callback.message.edit_text(
-                text, reply_markup=balance_actions_keyboard("month", lang, has_cycle_start=has_cycle)
+                text, reply_markup=balance_actions_keyboard("today", lang, has_cycle_start=has_cycle)
             )
         except TelegramBadRequest:
             pass
@@ -503,6 +522,8 @@ async def cb_restore_cycle(callback: CallbackQuery, db: Database, config: Config
 @router.callback_query(F.data.startswith("bal:"))
 async def cb_balance_period(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
     period_key = callback.data.split(":", 1)[1]
+    if period_key not in ("today", "month", "prev_month", "all"):
+        period_key = "today"
     today = local_now(config.tz).date()
     text, has_cycle = await _build_balance_report(db, callback.from_user.id, period_key, today, lang)
     if callback.message:

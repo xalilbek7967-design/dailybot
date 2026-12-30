@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Message, TelegramObject, User
 
 from bot.config import Config
 from bot.db import Database
-from bot.i18n import normalize_lang, t
+from bot.i18n import DEFAULT_LANG, normalize_lang, t
 from bot.user_log import announce_new_user
 from bot.utils import delayed_loading_message, local_now
 
@@ -71,7 +71,135 @@ class TimingMiddleware(BaseMiddleware):
                     action="typing",
                 ):
                     return await handler(event, data)
+
+
+async def check_user_subscribed(bot: Any, user_id: int, channel: str) -> bool:
+    if not channel:
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id=channel, user_id=user_id)
+        return member.status in ("creator", "administrator", "member", "restricted")
+    except Exception as exc:
+        logger.warning("Kanal obunasi tekshirishda xatolik (%s, user %s): %s", channel, user_id, exc)
+        return False
+
+
+class SubscriptionMiddleware(BaseMiddleware):
+    """Enforce mandatory channel subscription before allowing bot usage."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        config: Config | None = data.get("config")
+        bot = data.get("bot")
+        user: User | None = data.get("event_from_user")
+        lang: str = data.get("lang", DEFAULT_LANG)
+
+        if not config or not config.required_channel or not bot or not user or user.is_bot:
             return await handler(event, data)
+
+        # Admins always bypass subscription check
+        if config.is_admin(user.id):
+            return await handler(event, data)
+
+        # Allow sub:check callback to be processed by handler
+        if isinstance(event, CallbackQuery) and event.data == "sub:check":
+            return await handler(event, data)
+
+        is_sub = await check_user_subscribed(bot, user.id, config.required_channel)
+        if is_sub:
+            return await handler(event, data)
+
+        from bot.keyboards import sub_required_keyboard
+
+        if isinstance(event, CallbackQuery):
+            await event.answer(t("sub_not_yet_alert", lang), show_alert=True)
+            if event.message:
+                try:
+                    await event.message.answer(
+                        t("sub_required_prompt", lang),
+                        reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+                    )
+                except Exception:
+                    pass
+            return None
+
+        if isinstance(event, Message):
+            await event.answer(
+                t("sub_required_prompt", lang),
+                reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+            )
+            return None
+
+        return await handler(event, data)
+            return await handler(event, data)
+
+
+async def check_user_subscribed(bot: Any, user_id: int, channel: str) -> bool:
+    if not channel:
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id=channel, user_id=user_id)
+        return member.status in ("creator", "administrator", "member", "restricted")
+    except Exception as exc:
+        logger.warning("Kanal obunasi tekshirishda xatolik (%s, user %s): %s", channel, user_id, exc)
+        return False
+
+
+class SubscriptionMiddleware(BaseMiddleware):
+    """Enforce mandatory channel subscription before allowing bot usage."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        config: Config | None = data.get("config")
+        bot = data.get("bot")
+        user: User | None = data.get("event_from_user")
+        lang: str = data.get("lang", DEFAULT_LANG)
+
+        if not config or not config.required_channel or not bot or not user or user.is_bot:
+            return await handler(event, data)
+
+        # Admins always bypass subscription check
+        if config.is_admin(user.id):
+            return await handler(event, data)
+
+        # Allow sub:check callback to be processed by handler
+        if isinstance(event, CallbackQuery) and event.data == "sub:check":
+            return await handler(event, data)
+
+        is_sub = await check_user_subscribed(bot, user.id, config.required_channel)
+        if is_sub:
+            return await handler(event, data)
+
+        from bot.keyboards import sub_required_keyboard
+
+        if isinstance(event, CallbackQuery):
+            await event.answer(t("sub_not_yet_alert", lang), show_alert=True)
+            if event.message:
+                try:
+                    await event.message.answer(
+                        t("sub_required_prompt", lang),
+                        reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+                    )
+                except Exception:
+                    pass
+            return None
+
+        if isinstance(event, Message):
+            await event.answer(
+                t("sub_required_prompt", lang),
+                reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+            )
+            return None
+
+        return await handler(event, data)
         finally:
             elapsed_ms = (time.perf_counter() - t0) * 1000
             if log_all or elapsed_ms >= slow_ms:
@@ -102,6 +230,70 @@ class LanguageMiddleware(BaseMiddleware):
             except Exception as exc:
                 logger.warning("Foydalanuvchi tilini o'qib bo'lmadi: %s", exc)
         data["lang"] = normalize_lang(lang)
+        return await handler(event, data)
+
+
+async def check_user_subscribed(bot: Any, user_id: int, channel: str) -> bool:
+    if not channel:
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id=channel, user_id=user_id)
+        return member.status in ("creator", "administrator", "member", "restricted")
+    except Exception as exc:
+        logger.warning("Kanal obunasi tekshirishda xatolik (%s, user %s): %s", channel, user_id, exc)
+        return False
+
+
+class SubscriptionMiddleware(BaseMiddleware):
+    """Enforce mandatory channel subscription before allowing bot usage."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        config: Config | None = data.get("config")
+        bot = data.get("bot")
+        user: User | None = data.get("event_from_user")
+        lang: str = data.get("lang", DEFAULT_LANG)
+
+        if not config or not config.required_channel or not bot or not user or user.is_bot:
+            return await handler(event, data)
+
+        # Admins always bypass subscription check
+        if config.is_admin(user.id):
+            return await handler(event, data)
+
+        # Allow sub:check callback to be processed by handler
+        if isinstance(event, CallbackQuery) and event.data == "sub:check":
+            return await handler(event, data)
+
+        is_sub = await check_user_subscribed(bot, user.id, config.required_channel)
+        if is_sub:
+            return await handler(event, data)
+
+        from bot.keyboards import sub_required_keyboard
+
+        if isinstance(event, CallbackQuery):
+            await event.answer(t("sub_not_yet_alert", lang), show_alert=True)
+            if event.message:
+                try:
+                    await event.message.answer(
+                        t("sub_required_prompt", lang),
+                        reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+                    )
+                except Exception:
+                    pass
+            return None
+
+        if isinstance(event, Message):
+            await event.answer(
+                t("sub_required_prompt", lang),
+                reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+            )
+            return None
+
         return await handler(event, data)
 
 
@@ -149,4 +341,68 @@ class RegisterUserMiddleware(BaseMiddleware):
                         task.add_done_callback(self._bg_tasks.discard)
                 except Exception as exc:  # never block the user's message because of this
                     logger.warning("Foydalanuvchini saqlab bo'lmadi: %s", exc)
+        return await handler(event, data)
+
+
+async def check_user_subscribed(bot: Any, user_id: int, channel: str) -> bool:
+    if not channel:
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id=channel, user_id=user_id)
+        return member.status in ("creator", "administrator", "member", "restricted")
+    except Exception as exc:
+        logger.warning("Kanal obunasi tekshirishda xatolik (%s, user %s): %s", channel, user_id, exc)
+        return False
+
+
+class SubscriptionMiddleware(BaseMiddleware):
+    """Enforce mandatory channel subscription before allowing bot usage."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        config: Config | None = data.get("config")
+        bot = data.get("bot")
+        user: User | None = data.get("event_from_user")
+        lang: str = data.get("lang", DEFAULT_LANG)
+
+        if not config or not config.required_channel or not bot or not user or user.is_bot:
+            return await handler(event, data)
+
+        # Admins always bypass subscription check
+        if config.is_admin(user.id):
+            return await handler(event, data)
+
+        # Allow sub:check callback to be processed by handler
+        if isinstance(event, CallbackQuery) and event.data == "sub:check":
+            return await handler(event, data)
+
+        is_sub = await check_user_subscribed(bot, user.id, config.required_channel)
+        if is_sub:
+            return await handler(event, data)
+
+        from bot.keyboards import sub_required_keyboard
+
+        if isinstance(event, CallbackQuery):
+            await event.answer(t("sub_not_yet_alert", lang), show_alert=True)
+            if event.message:
+                try:
+                    await event.message.answer(
+                        t("sub_required_prompt", lang),
+                        reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+                    )
+                except Exception:
+                    pass
+            return None
+
+        if isinstance(event, Message):
+            await event.answer(
+                t("sub_required_prompt", lang),
+                reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+            )
+            return None
+
         return await handler(event, data)

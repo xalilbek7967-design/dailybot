@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import html
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -19,6 +19,7 @@ from bot.keyboards import (
     main_menu_keyboard,
     reset_options_keyboard,
 )
+from bot.middlewares import check_user_subscribed
 from bot.utils import local_now
 
 router = Router()
@@ -52,6 +53,35 @@ async def cmd_start(
         await message.answer(t("choose_lang"), reply_markup=language_keyboard())
         return
     await message.answer(_welcome_text(user, lang), reply_markup=main_menu_keyboard(lang))
+
+
+@router.callback_query(F.data == "sub:check")
+async def cb_check_subscription(
+    callback: CallbackQuery,
+    state: FSMContext,
+    bot: Bot,
+    db: Database,
+    config: Config,
+    lang: str,
+) -> None:
+    if not config.required_channel:
+        await callback.answer()
+        return
+    is_sub = await check_user_subscribed(bot, callback.from_user.id, config.required_channel)
+    if is_sub:
+        await state.clear()
+        await callback.answer(t("sub_success_toast", lang))
+        if callback.message:
+            try:
+                await callback.message.delete()
+            except Exception:
+                pass
+            await callback.message.answer(
+                _welcome_text(callback.from_user, lang),
+                reply_markup=main_menu_keyboard(lang),
+            )
+    else:
+        await callback.answer(t("sub_not_yet_alert", lang), show_alert=True)
 
 
 @router.message(Command("til", "lang", "language", "yazyk"))

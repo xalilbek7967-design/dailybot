@@ -59,6 +59,9 @@ class Config:
     database_url: str | None = None
     db_schema: str = "moliya"
     admin_ids: frozenset[int] = frozenset()
+    # Mandatory channel subscription check
+    required_channel: str | None = "@aqrablochin"
+    required_channel_url: str = "https://t.me/aqrablochin"
     # Channel for "new user" notifications; if empty it is taken from the database
     # (set automatically when an admin adds the bot to a channel as administrator)
     log_channel_id: int | None = None
@@ -115,6 +118,17 @@ def load_config() -> Config:
     if webhook_url and not webhook_secret and bot_token:
         # Without a secret anyone could POST fake updates to /webhook; derive a stable one from the token
         webhook_secret = hashlib.sha256(bot_token.encode()).hexdigest()[:48]
+    req_chan_raw = os.getenv("REQUIRED_CHANNEL", "@aqrablochin").strip()
+    req_channel = req_chan_raw if req_chan_raw and req_chan_raw.lower() != "none" else None
+    req_url_raw = os.getenv("REQUIRED_CHANNEL_URL", "").strip()
+    if req_url_raw:
+        req_url = req_url_raw
+    elif req_channel:
+        clean_name = req_channel.lstrip("@")
+        req_url = f"https://t.me/{clean_name}"
+    else:
+        req_url = "https://t.me/aqrablochin"
+
     return Config(
         bot_token=bot_token,
         db_path=db_path,
@@ -128,6 +142,8 @@ def load_config() -> Config:
         database_url=os.getenv("DATABASE_URL", "").strip() or None,
         db_schema=os.getenv("DB_SCHEMA", "moliya").strip() or "moliya",
         admin_ids=parse_admin_ids(os.getenv("ADMIN_IDS", "")),
+        required_channel=req_channel,
+        required_channel_url=req_url,
         log_channel_id=_parse_chat_id(os.getenv("LOG_CHANNEL_ID", "")),
         log_timing=_parse_bool(os.getenv("LOG_TIMING", "")),
         slow_log_ms=_parse_positive_int(os.getenv("SLOW_LOG_MS", ""), 500),

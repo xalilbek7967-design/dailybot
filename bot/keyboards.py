@@ -46,6 +46,15 @@ def language_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def sub_required_keyboard(channel_url: str, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("btn_sub_channel", lang), url=channel_url)],
+            [InlineKeyboardButton(text=t("btn_check_sub", lang), callback_data="sub:check")],
+        ]
+    )
+
+
 def main_menu_keyboard(lang: str = DEFAULT_LANG) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[

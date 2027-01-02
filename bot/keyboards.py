@@ -66,6 +66,14 @@ def main_menu_keyboard(lang: str = DEFAULT_LANG) -> ReplyKeyboardMarkup:
     )
 
 
+def phone_request_keyboard(lang: str = DEFAULT_LANG) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=t("btn_send_phone", lang), request_contact=True)]],
+        resize_keyboard=True,
+        one_time_keyboard=True,
+    )
+
+
 def support_chat_keyboard(lang: str = DEFAULT_LANG) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=t("btn_support_end", lang))]],
@@ -87,6 +95,7 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm:stats")],
             [InlineKeyboardButton(text="📢 Hammaga xabar yuborish", callback_data="adm:bc")],
             [InlineKeyboardButton(text="📋 Ro'yxatni kanalga yuborish", callback_data="adm:list")],
+            [InlineKeyboardButton(text="📥 Foydalanuvchilar (Excel)", callback_data="adm:users_xlsx")],
         ]
     )
 
@@ -279,16 +288,20 @@ def plans_filter_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def plan_saved_keyboard(plan_id: int, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+    """Under a just-saved plan: only "Cancel", same as under a saved income/expense."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=t("btn_cancel", lang), callback_data=f"pdel:{plan_id}")]]
+    )
+
+
 def plan_item_keyboard(plan: DailyPlan, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+    """A plan in the list: mark it done, or cancel it."""
     done_text = t("btn_plan_undone", lang) if plan.is_done else t("btn_plan_done", lang)
     rows = [
         [
             InlineKeyboardButton(text=done_text, callback_data=f"ptoggle:{plan.id}"),
-            InlineKeyboardButton(text=t("btn_plan_remind", lang), callback_data=f"premind:{plan.id}"),
-        ],
-        [
-            InlineKeyboardButton(text=t("btn_plan_edit", lang), callback_data=f"pedit:{plan.id}"),
-            InlineKeyboardButton(text=t("btn_plan_delete", lang), callback_data=f"pdel:{plan.id}"),
+            InlineKeyboardButton(text=t("btn_cancel", lang), callback_data=f"pdel:{plan.id}"),
         ],
     ]
     if plan.telegram_file_id:

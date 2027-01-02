@@ -11,12 +11,19 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from aiogram import Bot
 
 from bot.config import EXPENSE_CATEGORIES, INCOME_CATEGORIES, Config
 from bot.db import DEFAULT_PLAN_CATEGORY
-from bot.nlp import PLAN_KEYWORDS, ParsedTransactionItem, classify_category, parse_natural_transactions
+from bot.nlp import (
+    DEBT_CATEGORIES,
+    PLAN_KEYWORDS,
+    ParsedTransactionItem,
+    classify_category,
+    parse_natural_transactions,
+)
 from bot.transcription import audio_mime_type, download_telegram_file, gemini_generate, transcribe_audio_bytes
 
 logger = logging.getLogger(__name__)
@@ -35,8 +42,13 @@ Listen carefully and return JSON only.
    Write numbers as digits: "yigirma ming" / "двадцать тысяч" -> 20000, "uch yarim million" / "три с половиной миллиона" -> 3500000.
 2. "kind": "finance" if the speaker reports money received or spent with an amount;
    otherwise "plan" (a task, meeting, reminder, something to do later).
-3. "items" (finance only, else []): one item per separate amount, e.g.
-   "go'sht 200 ming, benzin 50 ming" or "такси 50 тысяч, обед 45 тысяч" -> two items.
+3. "items" (finance only, else []): one item per separate amount. People often list several
+   entries in one breath, with or without pauses, and may mix income and expense:
+   "go'sht 200 ming, benzin 50 ming" or "такси 50 тысяч, обед 45 тысяч" -> two items;
+   "oylik 5 million tushdi, 300 ming kommunalga to'ladim, Sardorga 500 ming qarz berdim" -> three items
+   (income, expense, expense). Never merge two amounts into one item and never drop one.
+   Quantities are not amounts: "2 ta non 10 ming" is ONE item of 10000. Dates and clock times
+   ("15-yanvar", "soat 18 da", "3 kundan keyin") are never amounts.
    - "type": "income" (money came to the speaker) or "expense" (money left the speaker).
    - "amount": number in so'm. ming/тыс/тысяч=1000, million/mln/млн=1000000, yarim=0.5, полтора=1.5. Never 0.
    - "category": choose the best one from the lists below for that type (always exact enum string).
@@ -49,6 +61,10 @@ Listen carefully and return JSON only.
      "qarz berdim" / "qarzimni qaytardim" / "дал в долг" / "вернул долг" -> expense "🤝 Qarz berdim";
      someone returned money they owed me ("qarzini qaytardi" / "вернули долг") -> income "🔄 Qarz qaytishi".
    - Salary/avans/зарплата/аванс -> "💼 Oylik maosh". If nothing fits: "➕ Boshqa kirim" / "📌 Boshqa chiqim".
+   - "due" (debts only): if the speaker says when the debt comes back or must be paid back
+     ("15-yanvarda qaytaradi", "ertaga soat 6 da", "bir haftadan keyin", "через 3 дня"), give that
+     moment as "YYYY-MM-DD HH:MM" in local time. Now it is {now} ({weekday}). A day without a time
+     -> 10:00; "soat 5" without "ertalab" means 17:00. If no moment is said, leave "due" out.
 4. "plan_category" (plan only): best one from the plan list (exact enum string).
 {forced}
 Income categories: {income}
@@ -80,6 +96,7 @@ def _schema() -> dict:
                         "amount": {"type": "NUMBER"},
                         "category": {"type": "STRING", "enum": INCOME_CATEGORIES + EXPENSE_CATEGORIES},
                         "note": {"type": "STRING"},
+                        "due": {"type": "STRING"},
                     },
                     "required": ["type", "amount", "category", "note"],
                 },
@@ -90,7 +107,20 @@ def _schema() -> dict:
     }
 
 
-def parse_gemini_answer(data: dict, forced_tx_type: str | None = None) -> VoiceResult | None:
+def _valid_due(raw: object, now: datetime | None) -> str | None:
+    """Gemini's "YYYY-MM-DD HH:MM", kept only if it is well-formed and still ahead."""
+    if not raw or now is None:
+        return None
+    try:
+        due = datetime.strptime(str(raw).strip()[:16], "%Y-%m-%d %H:%M").replace(tzinfo=now.tzinfo)
+    except ValueError:
+        return None
+    return due.strftime("%Y-%m-%d %H:%M") if due > now else None
+
+
+def parse_gemini_answer(
+    data: dict, forced_tx_type: str | None = None, now: datetime | None = None
+) -> VoiceResult | None:
     """Validate Gemini's JSON; drop anything outside our categories/types."""
     transcript = str(data.get("transcript") or "").strip()
     if not transcript:
@@ -113,7 +143,10 @@ def parse_gemini_answer(data: dict, forced_tx_type: str | None = None) -> VoiceR
             category = classify_category(tx_type, note) if note else default
             if category == default and len(data.get("items") or []) == 1:
                 category = classify_category(tx_type, transcript)
-        items.append(ParsedTransactionItem(tx_type=tx_type, amount=amount, category=category, note=note))
+        due_at = _valid_due(raw.get("due"), now) if category in DEBT_CATEGORIES else None
+        items.append(
+            ParsedTransactionItem(tx_type=tx_type, amount=amount, category=category, note=note, due_at=due_at)
+        )
 
     kind = "finance" if items else "plan"
     plan_category = data.get("plan_category")
@@ -129,6 +162,7 @@ async def understand_voice(
     forced_tx_type: str | None = None,
     timeout_s: float = 12.0,
     total_timeout_s: float = 25.0,
+    now: datetime | None = None,
 ) -> VoiceResult | None:
     forced = ""
     if forced_tx_type:
@@ -139,6 +173,8 @@ async def understand_voice(
         income=", ".join(INCOME_CATEGORIES),
         expense=", ".join(EXPENSE_CATEGORIES),
         plans=", ".join(PLAN_CATEGORIES),
+        now=now.strftime("%Y-%m-%d %H:%M") if now else "unknown",
+        weekday=now.strftime("%A") if now else "unknown",
     )
     payload = {
         "contents": [
@@ -164,7 +200,7 @@ async def understand_voice(
         )
         if not text:
             return None
-        return parse_gemini_answer(json.loads(text), forced_tx_type)
+        return parse_gemini_answer(json.loads(text), forced_tx_type, now)
     except Exception as exc:
         logger.warning("Gemini ovoz tahlili xatosi: %s", exc)
         return None
@@ -176,6 +212,7 @@ async def analyze_telegram_voice(
     filename: str,
     config: Config,
     forced_tx_type: str | None = None,
+    now: datetime | None = None,
 ) -> VoiceResult | None:
     """Gemini understanding first; otherwise plain speech-to-text + rule-based parser."""
     t_start = time.perf_counter()
@@ -199,6 +236,7 @@ async def analyze_telegram_voice(
             forced_tx_type,
             timeout_s=config.gemini_timeout_s,
             total_timeout_s=config.gemini_total_timeout_s,
+            now=now,
         )
         gemini_ms = (time.perf_counter() - t_gem) * 1000
         if result:
@@ -222,5 +260,5 @@ async def analyze_telegram_voice(
         )
     if not text:
         return None
-    items = parse_natural_transactions(text, forced_tx_type=forced_tx_type)
+    items = parse_natural_transactions(text, forced_tx_type=forced_tx_type, now=now)
     return VoiceResult(transcript=text, kind="finance" if items else "plan", items=items)

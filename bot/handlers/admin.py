@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     ChatMemberUpdated,
     InlineKeyboardButton,
@@ -20,6 +21,7 @@ from aiogram.types import (
 
 from bot.config import Config
 from bot.db import Database
+from bot.excel_export import build_users_excel
 from bot.i18n import DEFAULT_LANG, normalize_lang, t
 from bot.keyboards import (
     BTN_SUPPORT_END,
@@ -66,6 +68,7 @@ def _user_reply_button(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
 async def _stats_text(db: Database, config: Config) -> str:
     today = local_now(config.tz).date()
     s = await db.get_user_stats(today.isoformat(), (today - timedelta(days=6)).isoformat())
+    registered = await db.count_registered_users()
     channel = await get_log_channel(db, config)
     channel_line = (
         f"📡 Userlar kanali: ✅ ulangan (<code>{channel}</code>)"
@@ -75,6 +78,7 @@ async def _stats_text(db: Database, config: Config) -> str:
     return (
         "🛠 <b>Admin panel</b>\n\n"
         f"👥 Jami foydalanuvchilar: <b>{s['total']}</b>\n"
+        f"📞 Ro'yxatdan o'tgan (ism + telefon): <b>{registered}</b>\n"
         f"🆕 Bugun qo'shilgan: <b>{s['new_today']}</b>\n"
         f"📅 Oxirgi 7 kunda qo'shilgan: <b>{s['new_week']}</b>\n"
         f"🔥 Oxirgi 7 kunda faol: <b>{s['active_week']}</b>\n\n"
@@ -104,6 +108,36 @@ async def cb_admin_stats(callback: CallbackQuery, db: Database, config: Config) 
         except TelegramBadRequest:
             pass  # "message is not modified"
     await callback.answer("Yangilandi")
+
+
+async def _send_users_excel(bot: Bot, chat_id: int, db: Database, config: Config) -> None:
+    now = local_now(config.tz)
+    users = await db.get_users_for_export()
+    data = await asyncio.to_thread(build_users_excel, users, now.strftime("%Y-%m-%d %H:%M"))
+    registered = sum(1 for u in users if u.phone)
+    await bot.send_document(
+        chat_id,
+        BufferedInputFile(data.getvalue(), filename=f"foydalanuvchilar_{now.strftime('%Y%m%d_%H%M')}.xlsx"),
+        caption=f"📥 <b>Foydalanuvchilar ro'yxati</b>\nJami: <b>{len(users)}</b>, ro'yxatdan o'tgan: <b>{registered}</b>",
+    )
+
+
+@router.message(Command("users", "excel_users"))
+async def cmd_users_excel(message: Message, bot: Bot, db: Database, config: Config, lang: str) -> None:
+    if not config.is_admin(message.from_user.id):
+        await message.answer(t("admin_only", lang))
+        return
+    await _send_users_excel(bot, message.chat.id, db, config)
+
+
+@router.callback_query(F.data == "adm:users_xlsx")
+async def cb_admin_users_excel(callback: CallbackQuery, bot: Bot, db: Database, config: Config) -> None:
+    if not config.is_admin(callback.from_user.id):
+        await callback.answer("Faqat admin uchun", show_alert=True)
+        return
+    await callback.answer("Tayyorlanmoqda...")
+    chat_id = callback.message.chat.id if callback.message else callback.from_user.id
+    await _send_users_excel(bot, chat_id, db, config)
 
 
 @router.callback_query(F.data == "adm:bc")

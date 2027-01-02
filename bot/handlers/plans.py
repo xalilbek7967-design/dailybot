@@ -22,6 +22,7 @@ from bot.keyboards import (
     cancel_keyboard,
     main_menu_keyboard,
     plan_item_keyboard,
+    plan_saved_keyboard,
     plans_filter_keyboard,
 )
 from bot.nlp import parse_natural_plan
@@ -253,7 +254,7 @@ async def receive_plan_content(
         await state.clear()
         await message.answer(t("plan_saved_auto", lang), reply_markup=main_menu_keyboard(lang))
         await message.answer(
-            _format_plan_text(plan, lang, today=now.date()), reply_markup=plan_item_keyboard(plan, lang)
+            _format_plan_text(plan, lang, today=now.date()), reply_markup=plan_saved_keyboard(plan.id, lang)
         )
         return
 
@@ -312,7 +313,7 @@ async def receive_plan_reminder(
     await state.clear()
     await message.answer(t("plan_saved", lang), reply_markup=main_menu_keyboard(lang))
     await message.answer(
-        _format_plan_text(plan, lang, today=now.date()), reply_markup=plan_item_keyboard(plan, lang)
+        _format_plan_text(plan, lang, today=now.date()), reply_markup=plan_saved_keyboard(plan.id, lang)
     )
 
 
@@ -345,7 +346,7 @@ async def smart_voice_or_audio_handler(
         delay_s=0.35,
         action="typing",
     ):
-        result = await analyze_telegram_voice(bot, file_id, filename, config)
+        result = await analyze_telegram_voice(bot, file_id, filename, config, now=now)
     transcript = result.transcript if result else ""
 
     if result and result.items:
@@ -376,7 +377,7 @@ async def smart_voice_or_audio_handler(
     )
     await message.answer(
         t("voice_plan_saved", lang) + _format_plan_text(plan, lang, today=now.date()),
-        reply_markup=plan_item_keyboard(plan, lang),
+        reply_markup=plan_saved_keyboard(plan.id, lang),
     )
 
 

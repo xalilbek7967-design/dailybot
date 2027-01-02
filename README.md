@@ -8,6 +8,9 @@ Kirim-chiqimlarni nazorat qilish, qoldiq balansni kuzatish, **Excel (.xlsx)** fo
   - Tugmalar orqali kategoriya tanlab yoki qo'lda kategoriya yozib kirim/chiqim kiritish.
   - Tabiiy summa formatlarini tushunish: `3mln`, `3.5 mln`, `50ming`, `2 500 000`.
   - **Tezkor kiritish:** chatga `+ 3mln Oylik` yoki `- 45ming Tushlik` deb yozish kifoya.
+  - **Bitta xabarda bir nechta yozuv:** `oylik 5mln tushdi, 300ming kommunalga, 50ming taksiga` — har biri alohida, to'g'ri turi (kirim/chiqim) va kategoriyasi bilan saqlanadi. `2 ta non`, `15-yanvar`, `soat 18 da` kabi son summa deb olinmaydi.
+  - Saqlangan xabar ostida bitta **❌ Bekor qilish** tugmasi: o'sha xabardagi hamma yozuvni o'chiradi (kunlik rejalarda ham xuddi shunday).
+  - **Qarz eslatmasi:** `Sardorga 500ming qarz berdim, 15-yanvarda qaytaradi` (yozma yoki ovozda) — bot o'sha kuni (vaqt aytilmasa 10:00 da) «qarzni qaytarib olish kerak» deb eslatadi. `ertaga soat 18 da`, `3 kundan keyin`, `bir haftadan keyin`, `20-sanada`, `juma kuni` ham tushuniladi.
   - **Balans va Hisobot:** bugun, shu oy, oxirgi 30 kun yoki barcha davr kesimida umumiy kirim, chiqim, qoldiq va kategoriyalar ulushi.
 - **Excel (.xlsx) eksport:**
   - **Umumiy hisobot** (kirim, chiqim, qoldiq va kategoriyalar bo'yicha foizlar).
@@ -23,6 +26,7 @@ Kirim-chiqimlarni nazorat qilish, qoldiq balansni kuzatish, **Excel (.xlsx)** fo
   - foydalanuvchilar soni (jami, bugun, 7 kunda yangi va faol);
   - **📢 Hammaga xabar yuborish** — matn, rasm, video yoki ovozli xabar, tasdiqlagandan keyin barcha userlarga boradi va hisobot keladi.
 - **Yangi userlar kanali:** admin botni o'z kanaliga **administrator** (xabar yozish huquqi bilan) qilib qo'shsa, kanal avtomatik ulanadi. Shundan keyin botga kirgan har bir yangi user kanalga ism, @username, ID, til va sana bilan yoziladi. Eski userlar ro'yxati: `/admin` → **📋 Ro'yxatni kanalga yuborish**.
+- **Ro'yxatdan o'tish:** `/start` → kanalga obuna → til → **ism familiya** → **telefon raqam** (tugma bilan yoki yozib). Ma'lumotlar Telegram ID bilan userlar kanaliga (kanal ulanmagan bo'lsa adminga) yuboriladi. Admin `/admin` → **📥 Foydalanuvchilar (Excel)** yoki `/users` orqali hammasini `.xlsx` qilib yuklab oladi. O'chirish: `.env` da `REQUIRE_REGISTRATION=0`.
 - **Operator bilan aloqa:** user **ℹ️ Yordam** → **👨‍💼 Operator bilan bog'lanish** ni bossa adminga xabar keladi. User yozganlari adminga boradi; admin **✍️ Javob yozish** tugmasi yoki oddiy Telegram «Reply» bilan javob beradi.
 
 ## Ishga tushirish tartibi (kompyuterda)

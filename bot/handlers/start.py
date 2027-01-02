@@ -5,7 +5,7 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message, User
+from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove, User
 
 from bot.config import Config
 from bot.db import Database
@@ -17,10 +17,13 @@ from bot.keyboards import (
     help_keyboard,
     language_keyboard,
     main_menu_keyboard,
+    phone_request_keyboard,
     reset_options_keyboard,
 )
 from bot.middlewares import check_user_subscribed
-from bot.utils import local_now
+from bot.states import RegistrationForm
+from bot.user_log import announce_registration
+from bot.utils import local_now, normalize_person_name, normalize_phone
 
 router = Router()
 
@@ -28,6 +31,29 @@ router = Router()
 def _welcome_text(user: User | None, lang: str) -> str:
     name = html.escape(user.first_name) if user and user.first_name else "🙂"
     return t("welcome", lang, name=name)
+
+
+async def continue_onboarding(
+    message: Message,
+    user: User,
+    state: FSMContext,
+    db: Database,
+    config: Config,
+    lang: str,
+) -> None:
+    """Language -> name + phone -> main menu; a step already done is skipped."""
+    if await db.get_user_lang(user.id) is None:
+        await message.answer(t("choose_lang"), reply_markup=language_keyboard())
+        return
+    if (
+        config.require_registration
+        and not config.is_admin(user.id)
+        and not await db.is_user_registered(user.id)
+    ):
+        await state.set_state(RegistrationForm.waiting_name)
+        await message.answer(t("reg_ask_name", lang), reply_markup=ReplyKeyboardRemove())
+        return
+    await message.answer(_welcome_text(user, lang), reply_markup=main_menu_keyboard(lang))
 
 
 @router.message(CommandStart())
@@ -48,11 +74,11 @@ async def cmd_start(
             username=user.username or "",
             created_at=local_now(config.tz).strftime("%Y-%m-%d %H:%M:%S"),
         )
-    # First visit: ask for the language, the welcome comes after it is chosen
-    if user is None or await db.get_user_lang(user.id) is None:
+    if user is None:
         await message.answer(t("choose_lang"), reply_markup=language_keyboard())
         return
-    await message.answer(_welcome_text(user, lang), reply_markup=main_menu_keyboard(lang))
+    # First visit: language, then name + phone; the welcome comes after them
+    await continue_onboarding(message, user, state, db, config, lang)
 
 
 @router.callback_query(F.data == "sub:check")
@@ -76,10 +102,7 @@ async def cb_check_subscription(
                 await callback.message.delete()
             except Exception:
                 pass
-            await callback.message.answer(
-                _welcome_text(callback.from_user, lang),
-                reply_markup=main_menu_keyboard(lang),
-            )
+            await continue_onboarding(callback.message, callback.from_user, state, db, config, lang)
     else:
         await callback.answer(t("sub_not_yet_alert", lang), show_alert=True)
 
@@ -106,10 +129,57 @@ async def cb_set_language(callback: CallbackQuery, state: FSMContext, db: Databa
             await callback.message.edit_text(t("lang_changed", lang))
         except TelegramBadRequest:
             pass
-        await callback.message.answer(
-            _welcome_text(callback.from_user, lang), reply_markup=main_menu_keyboard(lang)
-        )
+        await continue_onboarding(callback.message, callback.from_user, state, db, config, lang)
     await callback.answer()
+
+
+@router.message(RegistrationForm.waiting_name, F.text, ~F.text.startswith("/"))
+async def reg_receive_name(message: Message, state: FSMContext, lang: str) -> None:
+    name = normalize_person_name(message.text)
+    if name is None:
+        await message.answer(t("reg_name_invalid", lang))
+        return
+    await state.update_data(reg_name=name)
+    await state.set_state(RegistrationForm.waiting_phone)
+    await message.answer(
+        t("reg_ask_phone", lang, name=html.escape(name)), reply_markup=phone_request_keyboard(lang)
+    )
+
+
+@router.message(RegistrationForm.waiting_name)
+async def reg_name_not_text(message: Message, lang: str) -> None:
+    await message.answer(t("reg_name_invalid", lang))
+
+
+@router.message(RegistrationForm.waiting_phone, F.contact | (F.text & ~F.text.startswith("/")))
+async def reg_receive_phone(
+    message: Message, state: FSMContext, bot: Bot, db: Database, config: Config, lang: str
+) -> None:
+    user = message.from_user
+    if message.contact:
+        if message.contact.user_id and message.contact.user_id != user.id:
+            await message.answer(t("reg_phone_not_own", lang), reply_markup=phone_request_keyboard(lang))
+            return
+        phone = normalize_phone(message.contact.phone_number)
+    else:
+        phone = normalize_phone(message.text)
+    if phone is None:
+        await message.answer(t("reg_phone_invalid", lang), reply_markup=phone_request_keyboard(lang))
+        return
+
+    data = await state.get_data()
+    name = data.get("reg_name") or user.full_name or ""
+    registered_at = local_now(config.tz).strftime("%Y-%m-%d %H:%M:%S")
+    await db.set_user_registration(user.id, name, phone, registered_at)
+    await state.clear()
+    await announce_registration(bot, db, config, user, name, phone, lang, registered_at)
+    await message.answer(t("reg_done", lang, name=html.escape(name)))
+    await message.answer(_welcome_text(user, lang), reply_markup=main_menu_keyboard(lang))
+
+
+@router.message(RegistrationForm.waiting_phone)
+async def reg_phone_not_text(message: Message, lang: str) -> None:
+    await message.answer(t("reg_phone_invalid", lang), reply_markup=phone_request_keyboard(lang))
 
 
 @router.message(Command("help"))

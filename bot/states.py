@@ -28,6 +28,11 @@ class SupportForm(StatesGroup):
     chatting = State()
 
 
+class RegistrationForm(StatesGroup):
+    waiting_name = State()
+    waiting_phone = State()
+
+
 class ReminderEditForm(StatesGroup):
     waiting_time = State()
     waiting_edit_text = State()

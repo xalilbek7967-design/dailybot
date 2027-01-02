@@ -5,7 +5,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from bot.db import BalanceSummary, DailyPlan, Transaction
+from bot.db import BalanceSummary, DailyPlan, Transaction, UserRecord
 from bot.i18n import DEFAULT_LANG, i18n, t
 
 _HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
@@ -249,6 +249,69 @@ def build_finance_excel(
 
     ws_plans.auto_filter.ref = f"A1:H{max(1, len(plans) + 1)}"
     _auto_fit_columns(ws_plans, min_width=12, max_width=50)
+
+    output = BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output
+
+
+_LANG_NAMES = {"uz_latn": "O'zbek (lotin)", "uz_cyrl": "O'zbek (kirill)", "ru": "Rus", "en": "Ingliz"}
+
+
+def build_users_excel(users: list[UserRecord], generated_at: str) -> BytesIO:
+    """Admin export: every bot user with the name and phone given at registration."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Foydalanuvchilar"
+    headers = [
+        "#",
+        "Telegram ID",
+        "Ism familiya",
+        "Telefon",
+        "Username",
+        "Telegram ismi",
+        "Bot tili",
+        "Botga kirgan",
+        "Ro'yxatdan o'tgan",
+    ]
+    for col, header in enumerate(headers, start=1):
+        ws.cell(row=1, column=col, value=header)
+    _style_header_row(ws, 1, len(headers))
+    ws.freeze_panes = "A2"
+
+    for idx, u in enumerate(users, start=1):
+        registered = bool(u.phone)
+        values = [
+            idx,
+            u.user_id,
+            u.reg_name or "-",
+            u.phone or "-",
+            f"@{u.username}" if u.username else "-",
+            u.full_name or "-",
+            _LANG_NAMES.get(u.lang, u.lang or "-"),
+            u.created_at or "-",
+            u.registered_at or "ro'yxatdan o'tmagan",
+        ]
+        for col, val in enumerate(values, start=1):
+            cell = ws.cell(row=idx + 1, column=col, value=val)
+            cell.fill = _DONE_FILL if registered else _PENDING_FILL
+            cell.border = _THIN_BORDER
+            if col in (1, 2):
+                cell.alignment = Alignment(horizontal="center")
+            if col == 2:
+                cell.number_format = "0"  # keep long Telegram IDs readable, not 1.23E+09
+
+    ws.auto_filter.ref = f"A1:I{max(1, len(users) + 1)}"
+    # Fit the table first so the long summary line below does not widen column A
+    _auto_fit_columns(ws, min_width=10, max_width=40)
+
+    summary_row = len(users) + 3
+    registered_count = sum(1 for u in users if u.phone)
+    ws.cell(row=summary_row, column=1, value=f"Jami: {len(users)} ta, ro'yxatdan o'tgan: {registered_count} ta").font = (
+        Font(bold=True)
+    )
+    ws.cell(row=summary_row + 1, column=1, value=f"Yuklab olingan: {generated_at}")
 
     output = BytesIO()
     wb.save(output)

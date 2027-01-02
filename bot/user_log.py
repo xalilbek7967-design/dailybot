@@ -50,6 +50,43 @@ async def announce_new_user(bot: Bot, db: Database, config: Config, user: User, 
         logger.warning("Kanalga (%s) yangi user haqida yozib bo'lmadi: %s", channel_id, exc)
 
 
+def format_registered_user(
+    user: User, number: int, reg_name: str, phone: str, lang: str, registered_at: str
+) -> str:
+    uname = f"@{html.escape(user.username)}" if user.username else "—"
+    lines = [
+        f"✅ <b>Ro'yxatdan o'tdi #{number}</b>",
+        "",
+        f"👤 Ism familiya: <b>{html.escape(reg_name or 'Ismsiz')}</b>",
+        f"📞 Telefon: <code>{html.escape(phone)}</code>",
+        f"🆔 ID: <code>{user.id}</code>",
+        f"🔗 Username: {uname}",
+        f"🏷 Telegram ismi: {html.escape(user.full_name or '—')}",
+        f"🌐 Bot tili: {html.escape(lang)}",
+        f"📅 Sana: {html.escape(registered_at)}",
+        f'📩 <a href="tg://user?id={user.id}">Profilni ochish</a>',
+    ]
+    return "\n".join(lines)
+
+
+async def announce_registration(
+    bot: Bot, db: Database, config: Config, user: User, reg_name: str, phone: str, lang: str, registered_at: str
+) -> None:
+    """Send the new registration to the users channel (or straight to the admins if none is set)."""
+    try:
+        number = await db.count_registered_users()
+        text = format_registered_user(user, number, reg_name, phone, lang, registered_at)
+        channel_id = await get_log_channel(db, config)
+        targets = [channel_id] if channel_id is not None else sorted(config.admin_ids)
+        for chat_id in targets:
+            try:
+                await bot.send_message(chat_id, text)
+            except Exception as exc:  # channel deleted / admin blocked the bot
+                logger.warning("Ro'yxatdan o'tgan user haqida (%s) yozib bo'lmadi: %s", chat_id, exc)
+    except Exception as exc:  # never break the user's registration because of the log
+        logger.warning("Ro'yxatdan o'tish xabarini tayyorlab bo'lmadi: %s", exc)
+
+
 def format_user_list(users: list[tuple[int, str, str, str]]) -> list[str]:
     """Numbered list split into Telegram-sized messages (<4096 chars)."""
     chunks: list[str] = []

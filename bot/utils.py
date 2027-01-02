@@ -127,6 +127,31 @@ def format_money(amount: float, lang: str = DEFAULT_LANG) -> str:
     return f"{amount:,.2f}".replace(",", " ") + f" {suffix}"
 
 
+def normalize_phone(raw: str) -> str | None:
+    """'90 123 45 67' / '+998 (90) 123-45-67' / Telegram contact -> '+998901234567'."""
+    text = (raw or "").strip()
+    if not text or not re.fullmatch(r"\+?[\d\s()\-]{7,20}", text):
+        return None
+    digits = re.sub(r"\D", "", text)
+    if len(digits) == 9:  # Uzbek number typed without the country code
+        digits = "998" + digits
+    if not 10 <= len(digits) <= 15:
+        return None
+    return "+" + digits
+
+
+def normalize_person_name(raw: str) -> str | None:
+    """'  ali   valiyev ' -> 'Ali Valiyev'; None unless it is a name and a surname made of letters."""
+    words = (raw or "").split()
+    if len(words) < 2 or len(" ".join(words)) > 64:
+        return None
+    for word in words:
+        letters = re.sub(r"['’ʻʼ`.\-]", "", word)
+        if not letters or not letters.isalpha():
+            return None
+    return " ".join(w[:1].upper() + w[1:] for w in words)
+
+
 def parse_reminder_time(raw: str, now: datetime) -> datetime | None:
     """Parse reminder inputs like '14:30', 'ertaga 09:00', 'эртага 09:00', 'завтра 09:00', or '2026-12-15 09:00'."""
     text = _to_latin_lower(raw.strip())

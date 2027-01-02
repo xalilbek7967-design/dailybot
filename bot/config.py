@@ -59,9 +59,11 @@ class Config:
     database_url: str | None = None
     db_schema: str = "moliya"
     admin_ids: frozenset[int] = frozenset()
-    # Mandatory channel subscription check
-    required_channel: str | None = "@aqrablochin"
+    # Mandatory channel subscription check (load_config turns it on with @aqrablochin)
+    required_channel: str | None = None
     required_channel_url: str = "https://t.me/aqrablochin"
+    # Ask name + surname and phone before the bot can be used (REQUIRE_REGISTRATION=0 turns it off)
+    require_registration: bool = False
     # Channel for "new user" notifications; if empty it is taken from the database
     # (set automatically when an admin adds the bot to a channel as administrator)
     log_channel_id: int | None = None
@@ -144,6 +146,7 @@ def load_config() -> Config:
         admin_ids=parse_admin_ids(os.getenv("ADMIN_IDS", "")),
         required_channel=req_channel,
         required_channel_url=req_url,
+        require_registration=_parse_bool(os.getenv("REQUIRE_REGISTRATION", "1")),
         log_channel_id=_parse_chat_id(os.getenv("LOG_CHANNEL_ID", "")),
         log_timing=_parse_bool(os.getenv("LOG_TIMING", "")),
         slow_log_ms=_parse_positive_int(os.getenv("SLOW_LOG_MS", ""), 500),

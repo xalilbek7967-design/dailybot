@@ -34,6 +34,7 @@ from bot.keyboards import (
     quick_or_manual_keyboard,
 )
 from bot.nlp import (
+    DEBT_PLAN_CATEGORY,
     ParsedTransactionItem,
     classify_category,
     parse_natural_plan,
@@ -160,6 +161,34 @@ def _tx_action_buttons(tx_id: int, lang: str) -> list[InlineKeyboardButton]:
     ]
 
 
+def undo_keyboard(first_id: int, last_id: int, lang: str) -> InlineKeyboardMarkup:
+    """A single "Cancel" under a saved message: it removes every entry that message saved."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data=f"txundo:{first_id}:{last_id}")]
+        ]
+    )
+
+
+async def _add_debt_reminder(
+    db: Database, user_id: int, item: ParsedTransactionItem, created_at: str, lang: str
+) -> None:
+    """Lent money -> remind to collect it; borrowed money -> remind to pay it back."""
+    key = "debt_plan_lent" if item.category == "🤝 Qarz berdim" else "debt_plan_borrowed"
+    await db.add_plan_returning(
+        user_id=user_id,
+        plan_date=item.due_at[:10],
+        kind="text",
+        created_at=created_at,
+        category=DEBT_PLAN_CATEGORY,
+        text_content=t(key, lang, who=item.note or "—", amount=format_money(item.amount, lang)),
+        transcript="",
+        telegram_file_id=None,
+        event_time=item.due_at[11:16],
+        remind_at=item.due_at,
+    )
+
+
 async def _month_balance_line(db: Database, user_id: int, config: Config, lang: str) -> str:
     now = local_now(config.tz)
     start_iso, end_iso, period_label = period_bounds("month", now.date(), lang)
@@ -190,7 +219,9 @@ async def save_and_reply_parsed_transactions(
     user_id = message.from_user.id
 
     saved_lines: list[str] = []
-    saved_ids: list[tuple[int, float]] = []
+    saved_ids: list[int] = []
+    debt_lines: list[str] = []
+    now_minute = now.strftime("%Y-%m-%d %H:%M")
     for item in items:
         tx_id = await db.add_transaction(
             user_id=user_id,
@@ -200,34 +231,41 @@ async def save_and_reply_parsed_transactions(
             note=item.note,
             created_at=created_at,
         )
-        saved_ids.append((tx_id, item.amount))
+        saved_ids.append(tx_id)
         note_part = f" — <i>{html.escape(item.note)}</i>" if item.note else ""
         saved_lines.append(
             f"{_type_icon(item.tx_type, lang)}: <b>{format_money(item.amount, lang)}</b> | "
             f"{html.escape(i18n.category(item.category, lang))}{note_part}"
         )
+        if item.category in ("🤝 Qarz berdim", "🤝 Qarz oldim"):
+            if item.due_at and item.due_at > now_minute:
+                await _add_debt_reminder(db, user_id, item, created_at, lang)
+                key = "debt_reminder_set_lent" if item.category == "🤝 Qarz berdim" else "debt_reminder_set_borrowed"
+                debt_lines.append(
+                    t(
+                        key,
+                        lang,
+                        date=html.escape(format_date_display(item.due_at[:10], today=now.date(), lang=lang)),
+                        time=item.due_at[11:16],
+                        who=html.escape(item.note or "—"),
+                    )
+                )
+            elif not debt_lines:
+                debt_lines.append(t("debt_due_hint", lang))
 
     parts: list[str] = []
     if heard_text:
         parts.append(t("heard", lang, text=html.escape(heard_text)))
     parts.append(t("saved_title", lang))
     parts.extend(saved_lines)
+    if debt_lines:
+        parts.append("")
+        parts.extend(debt_lines)
     parts.append("\n" + await _month_balance_line(db, user_id, config, lang))
 
-    if len(saved_ids) == 1:
-        undo_buttons = [_tx_action_buttons(saved_ids[0][0], lang)]
-    else:
-        undo_buttons = [
-            [
-                InlineKeyboardButton(text=t("btn_tx_flip", lang, id=tx_id), callback_data=f"txflip:{tx_id}"),
-                InlineKeyboardButton(text=t("btn_tx_note", lang, id=tx_id), callback_data=f"txedit:{tx_id}"),
-                InlineKeyboardButton(text=f"🗑 #{tx_id}", callback_data=f"txdel:{tx_id}"),
-            ]
-            for tx_id, _amt in saved_ids[:4]
-        ]
     await message.answer(
         "\n".join(parts),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=undo_buttons) if undo_buttons else main_menu_keyboard(lang),
+        reply_markup=undo_keyboard(min(saved_ids), max(saved_ids), lang) if saved_ids else main_menu_keyboard(lang),
     )
 
 
@@ -264,6 +302,7 @@ async def receive_smart_finance_entry(
     data = await state.get_data()
     forced_type: str = data["tx_type"]
     heard_text: str | None = None
+    now = local_now(config.tz)
 
     if message.voice or message.audio:
         file_id = message.voice.file_id if message.voice else message.audio.file_id
@@ -275,14 +314,14 @@ async def receive_smart_finance_entry(
             delay_s=0.35,
             action="typing",
         ):
-            result = await analyze_telegram_voice(bot, file_id, ext, config, forced_tx_type=forced_type)
+            result = await analyze_telegram_voice(bot, file_id, ext, config, forced_tx_type=forced_type, now=now)
         if not result:
             await message.answer(t("voice_failed", lang))
             return
         heard_text = result.transcript
         items = result.items
     else:
-        items = parse_natural_transactions(message.text.strip(), forced_tx_type=forced_type)
+        items = parse_natural_transactions(message.text.strip(), forced_tx_type=forced_type, now=now)
 
     if not items:
         await message.answer(t("amount_not_found", lang))
@@ -426,10 +465,7 @@ async def receive_note_and_save(
         f"{saved}\n{details}{note_line}\n\n{balance_line}",
         reply_markup=main_menu_keyboard(lang),
     )
-    await message.answer(
-        t("tx_saved_actions_hint", lang),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[_tx_action_buttons(tx_id, lang)]),
-    )
+    await message.answer(t("tx_saved_actions_hint", lang), reply_markup=undo_keyboard(tx_id, tx_id, lang))
 
 
 async def _build_balance_report(
@@ -605,6 +641,36 @@ async def cb_delete_tx(callback: CallbackQuery, db: Database, lang: str) -> None
             await callback.message.answer(text)
 
 
+@router.callback_query(F.data.startswith("txundo:"))
+async def cb_undo_saved(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
+    """The single "Cancel" under a saved message: remove all its entries and debt reminders."""
+    try:
+        _, first_raw, last_raw = callback.data.split(":", 2)
+        first_id, last_id = int(first_raw), int(last_raw)
+    except ValueError:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    first = await db.get_transaction(user_id, first_id)
+    if first is None:
+        await callback.answer(t("tx_already_deleted", lang), show_alert=True)
+        if callback.message:
+            try:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            except TelegramBadRequest:
+                pass
+        return
+    count = await db.delete_transaction_batch(user_id, first_id, last_id, first.created_at)
+    await db.delete_plans_created_at(user_id, first.created_at, DEBT_PLAN_CATEGORY)
+    await callback.answer(t("tx_undone_toast", lang))
+    if callback.message:
+        text = t("tx_undone", lang, count=count) + "\n\n" + await _month_balance_line(db, user_id, config, lang)
+        try:
+            await callback.message.edit_text(text)
+        except TelegramBadRequest:
+            await callback.message.answer(text)
+
+
 @router.callback_query(F.data.startswith("txflip:"))
 async def cb_flip_tx_type(callback: CallbackQuery, db: Database, config: Config, lang: str) -> None:
     tx_id = int(callback.data.split(":", 1)[1])
@@ -746,7 +812,8 @@ async def freeform_text_handler(message: Message, state: FSMContext, db: Databas
     raw = message.text.strip()
     low = raw.lower()
 
-    items = parse_natural_transactions(raw, forced_tx_type=None)
+    now = local_now(config.tz)
+    items = parse_natural_transactions(raw, forced_tx_type=None, now=now)
     if items:
         await save_and_reply_parsed_transactions(message, db, config, items, lang=lang)
         return
@@ -766,7 +833,6 @@ async def freeform_text_handler(message: Message, state: FSMContext, db: Databas
         await message.answer(t("greeting_hint", lang), reply_markup=main_menu_keyboard(lang))
         return
 
-    now = local_now(config.tz)
     parsed_plan = parse_natural_plan(raw, now)
     looks_like_plan = (
         parsed_plan.event_time is not None
@@ -792,9 +858,9 @@ async def freeform_text_handler(message: Message, state: FSMContext, db: Databas
         remind_at=parsed_plan.remind_at,
     )
     from bot.handlers.plans import _format_plan_text
-    from bot.keyboards import plan_item_keyboard
+    from bot.keyboards import plan_saved_keyboard
 
     await message.answer(
         t("plan_auto_saved_title", lang) + _format_plan_text(plan, lang, today=now.date()),
-        reply_markup=plan_item_keyboard(plan, lang),
+        reply_markup=plan_saved_keyboard(plan.id, lang),
     )

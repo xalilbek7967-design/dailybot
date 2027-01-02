@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
 # Uzbek/Russian Cyrillic -> Latin transliteration for script-independent parsing
@@ -130,7 +130,7 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "sabzavot", "kartoshka", "piyoz", "bozor", "supermarket", "korzinka",
             "havas", "makro", "choy", "kofe", "ichimlik", "cola", "pepsi",
             "kafe", "restoran", "fastfood", "burger", "lavash", "shaurma",
-            "pizza", "pitsa", "shirinlik", "tort", "shakar", "yog'", "yog", "suv",
+            "pizza", "pitsa", "shirinlik", "tort", "shakar", "yog'", "yog", "suv", "tuxum",
             # Russian (transliterated)
             "produkty", "produkt", "pitanie", "zavtrak", "ujin", "hleb", "myas",
             "kurits", "riba", "molok", "frukt", "ovosh", "rynok", "rynka", "chai",
@@ -259,7 +259,7 @@ _EXPENSE_CUES = (
     "chiqim", "ketdi", "berdim", "berdik", "qaytardim", "ishlatdim", "sarfladim",
     "to'ladim", "toladim", "xarajat", "rasxod", "sotib oldim",
     "sotib oldin", "xarid qildim", "tashladim", "o'tkazdim",
-    "otkazdim", "yubordim",
+    "otkazdim", "yubordim", "quydim", "quyib oldim", "to'latdim",
     # Russian (transliterated)
     "rashod", "potratil", "potratila", "kupil", "kupila", "pokupk",
     "oplatil", "oplatila", "zaplatil", "zaplatila", "otdal", "otdala",
@@ -274,7 +274,10 @@ _NOISE_WORDS = {
     "berdim", "ketdi", "tushdi", "keldi", "ishlatdim", "sarfladim",
     "to'ladim", "toladim", "xarajat", "qildim", "sotib", "olindi",
     "berildi", "bo'ldi", "boldi", "uchun", "bilan", "va", "ham", "deb",
-    "mana", "shu", "narsaga", "narsa", "bugun", "kecha",
+    "mana", "shu", "narsaga", "narsa", "bugun", "kecha", "quydim",
+    "qarz", "qarzga", "qaytaradi", "qaytarib", "beradi", "berishi", "qaytarishi",
+    "kerak", "muddat", "muddati", "ertaga", "indin", "keyin", "so'ng", "song",
+    "kuni", "kun", "da", "ga", "qaytaraman", "beraman", "dolg", "vernet", "vernyot", "otdast",
     # Russian (transliterated)
     "dohod", "rashod", "prihod", "dengi", "sum", "kupil", "kupila",
     "potratil", "potratila", "oplatil", "oplatila", "zaplatil", "zaplatila",
@@ -290,6 +293,11 @@ class ParsedTransactionItem:
     amount: float
     category: str
     note: str
+    # Debts only: when the money should come back / be paid back ("YYYY-MM-DD HH:MM")
+    due_at: str | None = None
+
+
+DEBT_CATEGORIES = ("🤝 Qarz berdim", "🤝 Qarz oldim")
 
 
 def normalize_uzbek_spoken_numbers(text: str) -> str:
@@ -486,53 +494,315 @@ def _infer_tx_type(clause: str, fallback_type: str | None = None) -> str | None:
 
 def _clean_note(clause: str, amount_span: tuple[int, int]) -> str:
     without_amt = (clause[: amount_span[0]] + " " + clause[amount_span[1] :]).strip()
-    without_amt = re.sub(r"^[+-]\s*", "", without_amt)
+    without_amt = _PLACEHOLDER_RE.sub(" ", without_amt)
+    without_amt = re.sub(r"(?:^|\s)[+-]\s*", " ", without_amt)
     tokens = []
     for tok in without_amt.split():
         bare = tok.lower().strip(",.!?;:")
-        if bare in _NOISE_WORDS:
+        if not bare or bare in _NOISE_WORDS or _WEEKDAY_WORD_RE.fullmatch(bare):
             continue
         tokens.append(tok.strip(",.!?;:"))
     note = " ".join(tokens).strip()
     return note[:150]
 
 
+# ---------- dates inside finance messages ("15-yanvarda qaytaradi", "3 kundan keyin") ----------
+
+_MONTH_ALT = (
+    r"yanvar|fevral|mart|aprel|may|iyun|iyul|avgust|sent[ya]?abr|okt[ya]?abr|noyabr|dekabr|"
+    r"january|february|march|april|june|july|august|september|october|november|december"
+)
+_MONTH_NUM: dict[str, int] = {
+    "yanvar": 1, "fevral": 2, "mart": 3, "aprel": 4, "may": 5, "iyun": 6, "iyul": 7,
+    "avgust": 8, "sent": 9, "okt": 10, "noyabr": 11, "dekabr": 12,
+    "january": 1, "february": 2, "march": 3, "april": 4, "june": 6, "july": 7,
+    "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+}
+_WEEKDAYS: dict[str, int] = {
+    "dushanba": 0, "seshanba": 1, "chorshanba": 2, "payshanba": 3, "juma": 4, "shanba": 5, "yakshanba": 6,
+    "ponedelnik": 0, "vtornik": 1, "sred": 2, "chetverg": 3, "pyatnits": 4, "subbot": 5, "voskresen": 6,
+    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6,
+}
+_WEEKDAY_WORD_RE = re.compile(rf"(?:{'|'.join(_WEEKDAYS)})(?:ga|da|gacha)?")
+_REL_UNIT_RE = (
+    r"(?:kun(?:dan|da|ga)?|hafta(?:dan|da|ga)?|oy(?:dan|da|ga)?|yil(?:dan|da|ga)?|"
+    r"dn(?:ya|ey)|den|nedel\w*|mesyats\w*|god(?:a)?|let|days?|weeks?|months?)"
+)
+
+# Date/time phrases are hidden behind placeholders before amounts are searched, so
+# "15-yanvarda", "soat 18 da" or "3 kundan keyin" never become an amount.
+_PROTECT_RES: tuple[re.Pattern, ...] = (
+    re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),
+    re.compile(r"\b\d{1,2}\.\d{1,2}\.\d{2,4}\b"),
+    re.compile(r"\b\d{1,2}:\d{2}\b"),
+    re.compile(rf"\b\d{{1,2}}\s*-?\s*(?:{_MONTH_ALT})\w*", re.IGNORECASE),
+    re.compile(
+        rf"\b(?:{_MONTH_ALT})\w*\s+\d{{1,2}}(?:\s*-?\s*(?:sana\w*|chislo\w*|da|ga|gacha))?(?=\s|$|[,.;!?])",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b\d{1,2}\s*-?\s*(?:sana|chislo)\w*", re.IGNORECASE),
+    re.compile(rf"\bcherez\s+(?:\d+\s+)?{_REL_UNIT_RE}", re.IGNORECASE),
+    re.compile(r"\bin\s+\d+\s+(?:days?|weeks?|months?)\b", re.IGNORECASE),
+    re.compile(
+        rf"\b\d+\s*{_REL_UNIT_RE}(?=\s|$|[,.;!?])(?:\s+(?:keyin|so'ng|song|ichida|ichi|later))?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bsoat\s+\d{1,2}(?:\s*(?:da|ga|larda|yarim(?:da|ga)?))?\b", re.IGNORECASE),
+    re.compile(r"\bv\s+\d{1,2}\s*(?:chas(?:a|ov)?|utr[ao]|vecher[a]?|dnya|noch[iy])\b", re.IGNORECASE),
+)
+_PLACEHOLDER_RE = re.compile(r"§([a-z]+)§")
+
+
+def _ph_name(i: int) -> str:
+    out = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        out = chr(ord("a") + r) + out
+    return out
+
+
+def _protect_dates(text: str) -> tuple[str, dict[str, str]]:
+    phrases: dict[str, str] = {}
+
+    def _sub(m: re.Match) -> str:
+        name = _ph_name(len(phrases))
+        phrases[name] = m.group(0)
+        return f" §{name}§ "
+
+    for rx in _PROTECT_RES:
+        text = rx.sub(_sub, text)
+    return re.sub(r"[ \t]{2,}", " ", text).strip(), phrases
+
+
+def _restore_dates(text: str, phrases: dict[str, str]) -> str:
+    return _PLACEHOLDER_RE.sub(lambda m: phrases.get(m.group(1), " "), text)
+
+
+def _adjust_hour(hour: int, low: str, has_leading_zero: bool) -> int:
+    """'soat 3 da' means 15:00 in everyday speech unless morning is said explicitly."""
+    if any(
+        w in low
+        for w in ("kechqurun", "kechki", "tushdan keyin", "abeddan keyin", "vecher", "dnya", "dnem",
+                  "evening", "afternoon", " pm")
+    ):
+        if 1 <= hour <= 11:
+            hour += 12
+    elif any(w in low for w in ("ertalab", "saharda", "kechasi", "utrom", "utra", "noch", "morning", " am")):
+        if ("kechasi" in low or "noch" in low) and hour == 12:
+            hour = 0
+    elif not has_leading_zero and 1 <= hour <= 7:
+        hour += 12
+    return hour
+
+
+def _add_months(day: date, n: int) -> date:
+    month_index = day.month - 1 + n
+    year, month = day.year + month_index // 12, month_index % 12 + 1
+    for dd in (day.day, 30, 29, 28):
+        try:
+            return date(year, month, dd)
+        except ValueError:
+            continue
+    return date(year, month, 28)
+
+
+def _due_day(low: str, today: date) -> date | None:
+    if m := re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", low):
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    if m := re.search(r"\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})\b", low):
+        year = int(m.group(3))
+        try:
+            return date(year + 2000 if year < 100 else year, int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            return None
+
+    m = re.search(rf"\b(\d{{1,2}})\s*-?\s*({_MONTH_ALT})", low)
+    m2 = None if m else re.search(rf"\b({_MONTH_ALT})\w*\s+(\d{{1,2}})\b", low)
+    if m or m2:
+        dnum = int(m.group(1) if m else m2.group(2))
+        mword = m.group(2) if m else m2.group(1)
+        month = next(v for k, v in _MONTH_NUM.items() if mword.startswith(k))
+        try:
+            day = date(today.year, month, dnum)
+            return day if day >= today else date(today.year + 1, month, dnum)
+        except ValueError:
+            return None
+
+    m = re.search(rf"\b(\d+)\s*({_REL_UNIT_RE})(?=\s|$|[,.;!?])", low) or re.search(
+        rf"\b(?:cherez|bir)\s+()({_REL_UNIT_RE})(?=\s|$|[,.;!?])", low
+    )
+    if m:
+        n = int(m.group(1) or 1)
+        unit = m.group(2)
+        if unit.startswith(("kun", "dn", "den", "day")):
+            return today + timedelta(days=n)
+        if unit.startswith(("hafta", "nedel", "week")):
+            return today + timedelta(days=7 * n)
+        if unit.startswith(("oy", "mesyats", "month")):
+            return _add_months(today, n)
+        return _add_months(today, 12 * n)
+
+    if m := re.search(r"\b(\d{1,2})\s*-?\s*(?:sana|chislo)", low):
+        # "20-sanada": this month's 20th, or next month's if it has passed
+        base = date(today.year, today.month, 1)
+        for k in (0, 1):
+            month_start = _add_months(base, k)
+            try:
+                day = month_start.replace(day=int(m.group(1)))
+            except ValueError:
+                continue
+            if day >= today:
+                return day
+        return None
+
+    if "indin" in low or "poslezavtra" in low or "day after tomorrow" in low:
+        return today + timedelta(days=2)
+    if "ertaga" in low or "zavtra" in low or "tomorrow" in low:
+        return today + timedelta(days=1)
+    if "bugun" in low or "segodnya" in low or "today" in low:
+        return today
+    for word, wd in _WEEKDAYS.items():
+        if re.search(rf"\b{word}", low):
+            return today + timedelta(days=(wd - today.weekday()) % 7 or 7)
+    return None
+
+
+def parse_due_datetime(text: str, now: datetime, default_hour: int = 10) -> datetime | None:
+    """When a debt is due: '15-yanvarda', 'ertaga soat 18 da', '3 kundan keyin', 'juma kuni'.
+
+    A day without a time means 10:00. A date that already passed this year means next year.
+    Returns None when the text names no day or time at all.
+    """
+    low = cyrillic_to_latin(text).lower()
+    day = _due_day(low, now.date())
+    time_parts = _parse_spoken_hour_phrase(low)
+    if day is None and time_parts is None:
+        return None
+    if time_parts is None:
+        hour, minute = default_hour, 0
+    else:
+        hour, minute, lead_zero = time_parts
+        hour = _adjust_hour(hour, low, lead_zero)
+    base = day or now.date()
+    due = datetime(base.year, base.month, base.day, hour, minute, tzinfo=now.tzinfo)
+    if day is None and due <= now:  # only a time was said and it already passed today
+        due += timedelta(days=1)
+    return due
+
+
+# ---------- splitting one message into several entries ----------
+
+_COUNT_UNIT_RE = re.compile(
+    r"^\s*(?:ta|dona|kg|kilo\w*|gr|gramm?|litr|l|metr|sht|shtuk\w*|pachka|qop|juft)\b",
+    re.IGNORECASE,
+)
+_CURRENCY_RE = re.compile(r"(?:so'm|som|sum|uzs)$", re.IGNORECASE)
+
+# Finance verbs close an entry: "oylik oldim | 200 ming go'sht oldim | 50 ming benzin quydim"
+_ENTRY_END_WORDS = frozenset({
+    "oldim", "oldin", "oldik", "berdim", "berdik", "ketdi", "tushdi", "keldi", "to'ladim", "toladim",
+    "to'latdim", "quydim", "tashladim", "tashladi", "o'tkazdim", "otkazdim", "yubordim", "ishlatdim",
+    "sarfladim", "qildim", "olindi", "berildi", "berdi", "berishdi", "tashlashdi", "qaytardim",
+    "qaytardi", "sotdim",
+    "potratil", "potratila", "kupil", "kupila", "poluchil", "poluchila", "oplatil", "oplatila",
+    "zaplatil", "zaplatila", "otdal", "otdala", "prishlo", "postupilo", "vernul", "vernula", "vernuli",
+    "spent", "bought", "received", "paid", "got",
+})
+_FILLER_WORDS = frozenset({"bugun", "kecha", "va", "ham", "yana", "segodnya", "vchera", "i", "today", "and"})
+
+
+def _is_count(clause: str, m: re.Match) -> bool:
+    """'2 ta non', '1 kg go'sht': a quantity, not money."""
+    return not m.group(2) and bool(_COUNT_UNIT_RE.match(clause[m.end():]))
+
+
+def _is_money_like(m: re.Match) -> bool:
+    value = _parse_numeric_token(m.group(1), m.group(2))
+    return value is not None and bool(m.group(2) or value >= 1000 or _CURRENCY_RE.search(m.group(0)))
+
+
+def _has_words(text: str) -> bool:
+    for tok in _PLACEHOLDER_RE.sub(" ", text).split():
+        bare = tok.lower().strip(",.!?;:+-")
+        if bare and bare not in _FILLER_WORDS and re.search(r"[a-z]", bare):
+            return True
+    return False
+
+
 def _split_multi_amount_clause(clause: str) -> list[str]:
     """Split 'go'sht 200000 benzin 50000' (no punctuation) into one piece per amount.
 
     Only amounts that look like money (with a unit or >= 1000) count, so counts
-    like '2 ta non 5000' stay together.
+    like '2 ta non 5000' stay together. A finance verb or a +/- sign ends an entry;
+    otherwise the words go with the amount on the side the user writes them.
     """
     money = [
-        m
-        for m in _NUMERIC_AMOUNT_RE.finditer(clause)
-        if (v := _parse_numeric_token(m.group(1), m.group(2))) is not None
-        and (m.group(2) or v >= 1000)
+        m for m in _NUMERIC_AMOUNT_RE.finditer(clause) if _is_money_like(m) and not _is_count(clause, m)
     ]
     if len(money) < 2:
         return [clause]
 
-    parts: list[str] = []
-    if not clause[: money[0].start()].strip():
-        # Amount comes first: "200000 go'sht 50000 benzin"
-        for i, m in enumerate(money):
-            end = money[i + 1].start() if i + 1 < len(money) else len(clause)
-            parts.append(clause[m.start() : end])
-    else:
-        # Amount comes last: "go'sht 200000 benzin 50000"
-        start = 0
-        for i, m in enumerate(money):
-            end = m.end() if i + 1 < len(money) else len(clause)
-            parts.append(clause[start:end])
-            start = m.end()
+    # Words only after the amounts -> "200000 go'sht 50000 benzin" (amount first)
+    amount_first = not _has_words(clause[: money[0].start()]) and _has_words(clause[money[-1].end():])
+    cuts: list[int] = []
+    for prev, nxt in zip(money, money[1:]):
+        gap = clause[prev.end(): nxt.start()]
+        sign = re.search(r"(?:^|\s)([+-])\s*$", gap)
+        if sign:  # "+5mln oylik -200ming benzin"
+            cuts.append(prev.end() + sign.start(1))
+            continue
+        verb_end = None
+        for w in re.finditer(r"\S+", gap):
+            if w.group(0).lower().strip(",.!?;:") in _ENTRY_END_WORDS:
+                verb_end = w.end()
+        if verb_end is not None:
+            cuts.append(prev.end() + verb_end)
+        else:
+            cuts.append(nxt.start() if amount_first else prev.end())
+
+    parts, start = [], 0
+    for cut in cuts:
+        parts.append(clause[start:cut])
+        start = cut
+    parts.append(clause[start:])
     return [p.strip() for p in parts if p.strip()]
+
+
+def _type_from_words(text: str) -> str | None:
+    """'benzin 200 ming' -> expense, 'oylik 5 mln' -> income, when no verb says it."""
+    low = cyrillic_to_latin(text).lower()
+    if "qarz" in low or "dolg" in low:
+        return None
+    inc = classify_category("income", low) != "➕ Boshqa kirim"
+    exp = classify_category("expense", low) not in ("📌 Boshqa chiqim", "🎉 Dam olish / Boshqa")
+    if inc != exp:
+        return "income" if inc else "expense"
+    return None
+
+
+def _pick_amount(clause: str, matches: list[re.Match]) -> re.Match | None:
+    usable = [
+        m for m in matches if not _is_count(clause, m) and _parse_numeric_token(m.group(1), m.group(2))
+    ]
+    money = [m for m in usable if _is_money_like(m)]
+    if money:
+        return money[0]
+    return usable[0] if usable else None
 
 
 def parse_natural_transactions(
     raw_text: str,
     forced_tx_type: str | None = None,
+    now: datetime | None = None,
 ) -> list[ParsedTransactionItem]:
-    """Parse one or more natural Uzbek income/expense entries from text or STT transcript."""
+    """Parse one or more natural Uzbek income/expense entries from text or STT transcript.
+
+    With `now`, a debt's return day ("15-yanvarda qaytaradi") is kept in `due_at`.
+    """
     if not raw_text or not raw_text.strip():
         return []
 
@@ -558,71 +828,73 @@ def parse_natural_transactions(
         ):
             return []
 
-    # Strip explicit time/date expressions before scanning money numbers
-    cleaned_for_money = re.sub(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\.\d{1,2}\.\d{4}\b|\b\d{1,2}:\d{2}\b", " ", normalized)
-    cleaned_for_money = re.sub(
-        r"\bsoat\s+\d{1,2}(?:\s*(?:da|ga|larda|yarim(?:da|ga)?))?\b",
-        " ",
-        cleaned_for_money,
-        flags=re.IGNORECASE,
-    )
-    cleaned_for_money = re.sub(
-        r"\bv\s+\d{1,2}\s*(?:chas(?:a|ov)?|utr[ao]|vecher[a]?|dnya|noch[iy])\b",
-        " ",
-        cleaned_for_money,
-        flags=re.IGNORECASE,
-    )
+    protected, phrases = _protect_dates(normalized)
 
     # Split into candidate clauses on commas, newlines, semicolons, or ' va ' / ' i ' / ' potom '
     raw_clauses = re.split(
-        r"[,\n;]+|(?<=\d)\.\s+|\s+(?:va|hamda|keyin|so'ng|song|undan\s+keyin|potom|zatem|takje|takzhe|i)\s+",
-        cleaned_for_money,
+        r"[,\n;]+|(?<=\d)\.\s+|(?<=[a-z'])\.\s+|\s+(?:va|hamda|keyin|so'ng|song|undan\s+keyin|potom|zatem|takje|takzhe|i)\s+",
+        protected,
         flags=re.IGNORECASE,
     )
     clauses: list[str] = []
     for c in raw_clauses:
-        if c.strip():
+        if c and c.strip():
             clauses.extend(_split_multi_amount_clause(c.strip()))
 
     # Global fallback type inferred from full message (e.g. "... chiqim")
-    global_type = forced_tx_type or _infer_tx_type(cleaned_for_money, fallback_type=None)
+    global_type = forced_tx_type or _infer_tx_type(_PLACEHOLDER_RE.sub(" ", protected), fallback_type=None)
 
     items: list[ParsedTransactionItem] = []
     for clause in clauses:
-        matches = list(_NUMERIC_AMOUNT_RE.finditer(clause))
-        if not matches:
+        match = _pick_amount(clause, list(_NUMERIC_AMOUNT_RE.finditer(clause)))
+        if match is None:
+            # "..., 15-yanvarda qaytaradi": the return day said apart from the debt itself
+            if now is not None and items and items[-1].category in DEBT_CATEGORIES and not items[-1].due_at:
+                due = parse_due_datetime(_restore_dates(clause, phrases), now)
+                if due:
+                    items[-1] = replace(items[-1], due_at=due.strftime("%Y-%m-%d %H:%M"))
+            continue
+        amount = _parse_numeric_token(match.group(1), match.group(2))
+        if amount is None:
+            continue
+        # Avoid treating small plain dates/counts like "1", "2" without units or finance cues
+        if amount < 100 and not match.group(2) and forced_tx_type is None and global_type is None:
             continue
 
-        # Take the valid monetary match in this clause
-        for match in matches:
-            amount = _parse_numeric_token(match.group(1), match.group(2))
-            if amount is None:
-                continue
-            # Avoid treating small plain dates/counts like "1", "2" without units or finance cues
-            if amount < 100 and not match.group(2) and forced_tx_type is None and global_type is None:
-                continue
-
-            tx_type = forced_tx_type or _infer_tx_type(clause, fallback_type=global_type)
-            if tx_type is None:
-                # Default to expense if user wrote "<amount> <thing>" like "50ming taksi"
-                tx_type = "expense"
-
-            note = _clean_note(clause, match.span())
-            category = classify_category(tx_type, note or clause)
-            items.append(
-                ParsedTransactionItem(
-                    tx_type=tx_type,
-                    amount=amount,
-                    category=category,
-                    note=note,
-                )
+        words = _PLACEHOLDER_RE.sub(" ", clause)
+        tx_type = (
+            forced_tx_type
+            or _infer_tx_type(words, fallback_type=None)
+            or _type_from_words(words)
+            or global_type
+            # Default to expense if user wrote "<amount> <thing>" like "50ming taksi"
+            or "expense"
+        )
+        note = _clean_note(clause, match.span())
+        # The note has "qarz" removed as noise, so debts are read from the whole clause
+        category = classify_category(tx_type, words if re.search(r"qarz|dolg", words.lower()) else (note or words))
+        due_at = None
+        if now is not None and category in DEBT_CATEGORIES:
+            rest = _restore_dates(clause[: match.start()] + " " + clause[match.end():], phrases)
+            due = parse_due_datetime(rest, now)
+            due_at = due.strftime("%Y-%m-%d %H:%M") if due else None
+        items.append(
+            ParsedTransactionItem(
+                tx_type=tx_type,
+                amount=amount,
+                category=category,
+                note=note,
+                due_at=due_at,
             )
-            break
+        )
 
     return items
 
 
+DEBT_PLAN_CATEGORY = "💰 Qarz eslatmasi"
+
 PLAN_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    (DEBT_PLAN_CATEGORY, ("qarz", "dolg", "debt")),
     (
         "🏥 Sog'liq / Shifokor",
         (
@@ -845,19 +1117,7 @@ def parse_natural_plan(
 
     if time_parts is not None:
         hour, minute, has_leading_zero = time_parts
-        if any(
-            w in low
-            for w in ("kechqurun", "kechki", "tushdan keyin", "abeddan keyin", "vecher", "dnya", "dnem",
-                      "evening", "afternoon", " pm")
-        ):
-            if 1 <= hour <= 11:
-                hour += 12
-        elif any(w in low for w in ("ertalab", "saharda", "kechasi", "utrom", "utra", "noch", "morning", " am")):
-            if ("kechasi" in low or "noch" in low) and hour == 12:
-                hour = 0
-        elif not has_leading_zero and 1 <= hour <= 7:
-            # In everyday scheduling, 'soat 3 da' / 'в 5' means 15:00 / 17:00
-            hour += 12
+        hour = _adjust_hour(hour, low, has_leading_zero)
 
         event_dt = datetime(
             target_date.year,

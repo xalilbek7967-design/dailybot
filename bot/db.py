@@ -30,7 +30,10 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TEXT NOT NULL,
     lang TEXT,
     cycle_start TEXT,
-    daily_digest INTEGER NOT NULL DEFAULT 0
+    daily_digest INTEGER NOT NULL DEFAULT 0,
+    reg_name TEXT,
+    phone TEXT,
+    registered_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_created_at
@@ -95,12 +98,18 @@ CREATE TABLE IF NOT EXISTS {s}.users (
     created_at TEXT NOT NULL,
     lang TEXT,
     cycle_start TEXT,
-    daily_digest INTEGER NOT NULL DEFAULT 0
+    daily_digest INTEGER NOT NULL DEFAULT 0,
+    reg_name TEXT,
+    phone TEXT,
+    registered_at TEXT
 );
 
 ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS lang TEXT;
 ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS cycle_start TEXT;
 ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS daily_digest INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS reg_name TEXT;
+ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS phone TEXT;
+ALTER TABLE {s}.users ADD COLUMN IF NOT EXISTS registered_at TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_users_created_at
     ON {s}.users (created_at);
@@ -187,6 +196,18 @@ class DailyPlan:
 
 
 @dataclass(frozen=True)
+class UserRecord:
+    user_id: int
+    full_name: str
+    username: str
+    created_at: str
+    lang: str
+    reg_name: str
+    phone: str
+    registered_at: str
+
+
+@dataclass(frozen=True)
 class BalanceSummary:
     total_income: float
     total_expense: float
@@ -257,6 +278,9 @@ class _SqliteBackend:
                     await conn.execute("ALTER TABLE users ADD COLUMN cycle_start TEXT")
                 if "daily_digest" not in user_cols:
                     await conn.execute("ALTER TABLE users ADD COLUMN daily_digest INTEGER NOT NULL DEFAULT 0")
+                for col in ("reg_name", "phone", "registered_at"):
+                    if col not in user_cols:
+                        await conn.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT")
             await conn.executescript(_SQLITE_SCHEMA)
             await conn.commit()
         except Exception:
@@ -436,6 +460,7 @@ class Database:
         self._settings_cache: dict[str, str | None] = {}
         self._lang_cache: dict[int, str | None] = {}
         self._cycle_cache: dict[int, str | None] = {}
+        self._registered_cache: set[int] = set()
         self._b: _SqliteBackend | _PostgresBackend = (
             _PostgresBackend(database_url, schema) if database_url else _SqliteBackend(db_path)
         )
@@ -464,42 +489,6 @@ class Database:
         row = await self._b.fetchone("SELECT lang FROM users WHERE user_id = ?", (user_id,))
         lang = str(row[0]) if row and row[0] else None
         self._lang_cache[user_id] = lang
-
-    async def get_user_cycle_start(self, user_id: int) -> str | None:
-        """Timestamp when user started a new balance cycle (None = calendar month)."""
-        if user_id in self._cycle_cache:
-            return self._cycle_cache[user_id]
-        row = await self._b.fetchone("SELECT cycle_start FROM users WHERE user_id = ?", (user_id,))
-        val = str(row[0]) if row and row[0] else None
-        self._cycle_cache[user_id] = val
-        return val
-
-    async def set_user_cycle_start(self, user_id: int, cycle_start: str | None, created_at: str) -> None:
-        await self._b.execute(
-            """
-            INSERT INTO users (user_id, created_at, cycle_start) VALUES (?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET cycle_start = excluded.cycle_start
-            """,
-            (user_id, created_at, cycle_start),
-        )
-        self._cycle_cache[user_id] = cycle_start
-
-    async def get_user_daily_digest(self, user_id: int) -> bool:
-        row = await self._b.fetchone("SELECT daily_digest FROM users WHERE user_id = ?", (user_id,))
-        return bool(row and row[0])
-
-    async def set_user_daily_digest(self, user_id: int, enabled: bool, created_at: str) -> None:
-        await self._b.execute(
-            """
-            INSERT INTO users (user_id, created_at, daily_digest) VALUES (?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET daily_digest = excluded.daily_digest
-            """,
-            (user_id, created_at, 1 if enabled else 0),
-        )
-
-    async def get_digest_user_ids(self) -> list[int]:
-        rows = await self._b.fetchall("SELECT user_id FROM users WHERE daily_digest = 1")
-        return [int(r[0]) for r in rows]
         return lang
 
     async def set_user_lang(self, user_id: int, lang: str, created_at: str) -> None:
@@ -573,6 +562,55 @@ class Database:
         )
         return [(int(r[0]), str(r[1] or ""), str(r[2] or ""), str(r[3])) for r in rows]
 
+    async def is_user_registered(self, user_id: int) -> bool:
+        """True once the user gave name + phone. Cached: read on every update."""
+        if user_id in self._registered_cache:
+            return True
+        row = await self._b.fetchone("SELECT phone FROM users WHERE user_id = ?", (user_id,))
+        if row and row[0]:
+            self._registered_cache.add(user_id)
+            return True
+        return False
+
+    async def set_user_registration(self, user_id: int, reg_name: str, phone: str, registered_at: str) -> None:
+        await self._b.execute(
+            """
+            INSERT INTO users (user_id, created_at, reg_name, phone, registered_at) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                reg_name = excluded.reg_name,
+                phone = excluded.phone,
+                registered_at = excluded.registered_at
+            """,
+            (user_id, registered_at, reg_name, phone, registered_at),
+        )
+        self._registered_cache.add(user_id)
+
+    async def count_registered_users(self) -> int:
+        row = await self._b.fetchone("SELECT COUNT(*) FROM users WHERE phone IS NOT NULL AND phone <> ''")
+        return int(row[0]) if row and row[0] is not None else 0
+
+    async def get_users_for_export(self) -> list[UserRecord]:
+        """Every user with registration data, oldest first (admin Excel export)."""
+        rows = await self._b.fetchall(
+            """
+            SELECT user_id, full_name, username, created_at, lang, reg_name, phone, registered_at
+            FROM users ORDER BY created_at ASC
+            """
+        )
+        return [
+            UserRecord(
+                user_id=int(r[0]),
+                full_name=str(r[1] or ""),
+                username=str(r[2] or ""),
+                created_at=str(r[3] or ""),
+                lang=str(r[4] or ""),
+                reg_name=str(r[5] or ""),
+                phone=str(r[6] or ""),
+                registered_at=str(r[7] or ""),
+            )
+            for r in rows
+        ]
+
     async def add_transaction(
         self,
         user_id: int,
@@ -634,6 +672,20 @@ class Database:
             (tx_id, user_id),
         )
         return count > 0
+
+    async def delete_transaction_batch(self, user_id: int, first_id: int, last_id: int, created_at: str) -> int:
+        """Undo one saved message: its rows share created_at and have consecutive-ish IDs."""
+        return await self._b.execute(
+            "DELETE FROM transactions WHERE user_id = ? AND id >= ? AND id <= ? AND created_at = ?",
+            (user_id, first_id, last_id, created_at),
+        )
+
+    async def delete_plans_created_at(self, user_id: int, created_at: str, category: str) -> int:
+        """Remove the debt reminders that were created together with an undone message."""
+        return await self._b.execute(
+            "DELETE FROM daily_plans WHERE user_id = ? AND created_at = ? AND category = ?",
+            (user_id, created_at, category),
+        )
 
     async def update_transaction_note(self, user_id: int, tx_id: int, note: str) -> bool:
         """Update the note of an existing transaction owned by the user."""

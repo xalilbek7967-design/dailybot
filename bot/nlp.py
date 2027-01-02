@@ -156,7 +156,7 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "taksi", "taxi", "yandex", "uklon", "yo'lkira", "yolkira", "yo'l",
             "avtobus", "metro", "marshrutka", "poyezd", "samolyot", "chipta",
             "bilet", "benzin", "metan", "propan", "zapravka", "moyka", "avto",
-            "mashina", "shina", "parkovka", "jarima", "yol",
+            "mashina", "shina", "parkovka", "jarima", "yol", "moshin", "avtomobil", "tuning", "zapchast", "ehtiyot qism",
             # Russian (transliterated)
             "doroga", "proezd", "poezd", "samolet", "toplivo", "mashin", "shtraf",
             "zaprav", "moika", "parkov",
@@ -181,7 +181,7 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
         (
             "kiyim", "oyoq", "krossovka", "tufli", "shim", "ko'ylak", "koylak",
             "kurtka", "kepka", "sumka", "uzum", "olx", "texnika", "naushnik",
-            "zaryadka", "sovg'a", "sovga", "xarid", "magazin", "do'kon",
+            "zaryadka", "sovg'a", "sovga", "xarid", "magazin", "do'kon", "televizor", "muzlatkich", "konditsioner", "maishiy", "noutbuk", "kompyuter", "mebel", "kirmoshin", "kir yuvish", "xolodilnik", "holodilnik", "changyutgich", "plita",
             "dokon", "kosmetika", "parfyum", "atir", "soat",
             # Russian (transliterated)
             "odejd", "odezhd", "obuv", "krossovk", "bryuk", "rubashk", "tehnik",
@@ -538,6 +538,9 @@ def classify_category(tx_type: str, text: str) -> str:
         if re.search(r"qarzimni|qarzni qaytardim|qaytardim|vernul|vernula", low):
             return "🔄 Qarzimni qaytardim"
         return "🤝 Qarz berdim"
+    # Home appliances first: "kir yuvish mashinasi", "kirmoshin" are not cars
+    if tx_type == "expense" and _APPLIANCE_RE.search(low):
+        return "🛒 Xaridlar / Kiyim"
     table = INCOME_KEYWORDS if tx_type == "income" else EXPENSE_KEYWORDS
     for category, keywords in table:
         for kw in keywords:
@@ -901,6 +904,40 @@ def _split_multi_amount_clause(clause: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+_APPLIANCE_RE = re.compile(
+    r"kirmoshin|kir\s*yuvish|xolodilnik|holodilnik|muzlatkich|televizor|maishiy\s*texnika|changyutgich|konditsioner"
+)
+_MONEY_WORD_RE = re.compile(r"(?:so'm|som|sum|ming|million|milion|mln|mlrd)(?:ga|lik|dan)?[,.!?;:]*", re.I)
+_SCALE_WORD_RE = re.compile(r"(?:ming|million|milion|mln|mlrd)", re.I)
+
+
+def amounts_missing(transcript: str) -> bool:
+    """A money word with no number before it: speech-to-text dropped an amount ("tuning qildim so'mga")."""
+    tokens = _merge_compound_amounts(normalize_uzbek_spoken_numbers(transcript or "")).split()
+    for i, tok in enumerate(tokens):
+        if _MONEY_WORD_RE.fullmatch(tok):
+            prev = tokens[i - 1] if i else ""
+            if not re.search(r"\d", prev) and not _SCALE_WORD_RE.fullmatch(prev.strip(",.!?;:")):
+                return True
+    return False
+
+
+def _amount_window(clause: str, m: re.Match, before: int = 3, after: int = 5) -> str:
+    """The few words around an amount, up to the verb that closes its entry.
+
+    "500000000 so'mga moshin oldim tuning qildim ..." -> "moshin oldim".
+    """
+    before_words = _PLACEHOLDER_RE.sub(" ", clause[: m.start()]).split()[-before:]
+    after_words: list[str] = []
+    for w in _PLACEHOLDER_RE.sub(" ", clause[m.end():]).split():
+        after_words.append(w)
+        if w.lower().strip(",.!?;:") in _ENTRY_END_WORDS or len(after_words) >= after:
+            break
+    # Amount first ("X so'mga moshin oldim"): the words after it; otherwise the words before it
+    words = after_words if after_words else before_words
+    return " ".join(words)
+
+
 def _type_from_words(text: str) -> str | None:
     """'benzin 200 ming' -> expense, 'oylik 5 mln' -> income, when no verb says it."""
     low = cyrillic_to_latin(text).lower()
@@ -1066,11 +1103,19 @@ def parse_natural_transactions(
             or "expense"
         )
         note = _clean_note(clause, match.span())
+        # A long spoken sentence with one amount ("500 million so'mga moshin oldim, tuning qildim,
+        # uyga oziq-ovqat...") is about the words right next to that amount, not all of it
+        window = _amount_window(clause, match) if len(words.split()) > 8 else ""
+        window_note = _clean_note(window, (0, 0)) if window else ""
+        if window_note:
+            note = window_note
         if new_alphabet:  # keep the user's own spelling: "çoy", not "choy"
             note = to_new_latin(note)
         # The note has "qarz" / "qaytaradi" removed as noise, so debts are read from the whole clause
         debtish = re.search(r"qarz|dolg|kredit|credit|ipotek|qaytar|vern", cyrillic_to_latin(words).lower())
         category = classify_category(tx_type, words if debtish else (note or words))
+        if window and not debtish and category in ("📌 Boshqa chiqim", "➕ Boshqa kirim"):
+            category = classify_category(tx_type, words)
         due_at = None
         if now is not None and category in DEBT_CATEGORIES:
             rest = _restore_dates(clause[: match.start()] + " " + clause[match.end():], phrases)

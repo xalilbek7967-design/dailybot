@@ -97,6 +97,16 @@ async def _stats_text(db: Database, config: Config, bot: Bot | None = None) -> s
         else "📡 Userlar kanali: ❌ ulanmagan — botni kanalga admin qiling va kanalga /ulash deb yozing"
     )
     sub_line = await _subscription_line(bot, config) if bot is not None else ""
+    if not config.gemini_api_key:
+        gemini_line = "🎙 Gemini (ovoz va rasm): ❌ kalit yo'q — ovozdagi summalar yo'qolishi mumkin, rasm o'qilmaydi"
+    elif not config.gemini_api_key.startswith("AIza"):
+        gemini_line = (
+            "🎙 Gemini (ovoz va rasm): ⚠️ kalit noto'g'ri ko'rinadi (AIza… bilan boshlanishi kerak) — "
+            "aistudio.google.com/apikey dan yangi kalit oling"
+        )
+    else:
+        gemini_line = "🎙 Gemini (ovoz va rasm): ✅ kalit bor"
+    sub_line = f"{sub_line}\n{gemini_line}" if sub_line else gemini_line
     return (
         "🛠 <b>Admin panel</b>\n\n"
         f"👥 Jami foydalanuvchilar: <b>{s['total']}</b>\n"

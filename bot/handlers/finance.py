@@ -36,6 +36,7 @@ from bot.keyboards import (
 )
 from bot.nlp import (
     PaymentReminder,
+    amounts_missing,
     DEBT_ALL_CATEGORIES,
     DEBT_CATEGORIES,
     DEBT_PLAN_CATEGORY,
@@ -319,6 +320,9 @@ async def save_and_reply_parsed_transactions(
                 amount=format_money(rem.amount, lang),
             )
         )
+    if heard_key == "heard" and heard_text and amounts_missing(heard_text):
+        # Speech-to-text lost a number: say so instead of hiding that entry inside a note
+        debt_lines.append(t("voice_amounts_missing", lang))
     if debt_lines:
         parts.append("")
         parts.extend(debt_lines)

@@ -303,5 +303,6 @@
   "payment_plan_text": "💳 Время платежа: {what} — {amount}",
   "payment_reminder_set": "⏰ Напомню <b>{date} в {time}</b>: {what} — {amount}",
   "payment_reminder_set_monthly": "⏰ Напоминаю каждый месяц <b>{day}-го числа в {time}</b> (первый раз {date}): {what} — {amount}",
-  "plan_repeat_monthly_line": "🔁 Напоминаю каждый месяц {day}-го числа в <b>{time}</b>"
+  "plan_repeat_monthly_line": "🔁 Напоминаю каждый месяц {day}-го числа в <b>{time}</b>",
+  "voice_amounts_missing": "⚠️ <b>Некоторые суммы не расслышаны.</b> То, у чего пропала сумма, не сохранено — напишите это текстом или скажите чётче (например: «тюнинг 20 миллионов»)."
 }

@@ -148,3 +148,22 @@ async def test_screenshot_message_through_the_bot_and_monthly_repeat(tmp_path: P
         assert moved.remind_at.endswith("-02-08 10:00") and not moved.reminded
     finally:
         await db.close()
+
+
+def test_long_spoken_purchases() -> None:
+    from bot.nlp import amounts_missing
+
+    # Every purchase that has its amount becomes its own expense in the right category
+    assert _short("500 million so'mga moshin oldim, 20 million so'mga tuning qildim, "
+                  "3 million so'mga uyga oziq-ovqat, 8 million so'mga televizor oldim, 6 million so'mga kirmoshin") == [
+        ("expense", 500_000_000, "🚕 Transport / Yo'lkira"),
+        ("expense", 20_000_000, "🚕 Transport / Yo'lkira"),
+        ("expense", 3_000_000, "🍔 Ovqat / Oziq-ovqat"),
+        ("expense", 8_000_000, "🛒 Xaridlar / Kiyim"),
+        ("expense", 6_000_000, "🛒 Xaridlar / Kiyim"),
+    ]
+    # Speech-to-text dropped numbers: the one amount left is about the car, and the user is warned
+    heard = "500 million so'mga moshin oldimga tuning qildim so'mga uyga mayda-chuyda oziq-ovqat televizor"
+    (item,) = parse_natural_transactions(heard, now=NOW)
+    assert item.category == "🚕 Transport / Yo'lkira" and "oziq-ovqat" not in item.note
+    assert amounts_missing(heard) and not amounts_missing("ellik ming so'mga non, 5 mln 581 ming")

@@ -6,6 +6,7 @@ import html
 import logging
 from datetime import timedelta
 
+import aiohttp
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command
@@ -33,6 +34,7 @@ from bot.keyboards import (
     support_chat_keyboard,
 )
 from bot.states import AdminForm, SupportForm
+from bot.transcription import _get_http_session
 from bot.user_log import LOG_CHANNEL_KEY, format_user_list, get_log_channel
 from bot.utils import local_now
 
@@ -86,6 +88,28 @@ async def _subscription_line(bot: Bot, config: Config) -> str:
     return f"🔒 Majburiy obuna: ✅ yoqilgan — {channel} (hamma uchun, adminlar ham)"
 
 
+async def _gemini_line(config: Config) -> str:
+    """Ask Google whether the key really works (keys look like "AIza…" or the newer "AQ.…")."""
+    if not config.gemini_api_key:
+        return "🎙 Gemini (ovoz va rasm): ❌ kalit yo'q — ovozdagi summalar yo'qolishi mumkin, rasm o'qilmaydi"
+    try:
+        session = await _get_http_session()
+        async with session.get(
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+            headers={"x-goog-api-key": config.gemini_api_key},
+            timeout=aiohttp.ClientTimeout(total=8),
+        ) as resp:
+            status = resp.status
+    except Exception as exc:
+        return f"🎙 Gemini (ovoz va rasm): ⚠️ tekshirib bo'lmadi ({html.escape(type(exc).__name__)})"
+    if status == 200:
+        return "🎙 Gemini (ovoz va rasm): ✅ kalit ishlayapti"
+    return (
+        f"🎙 Gemini (ovoz va rasm): ❌ kalit ishlamayapti (HTTP {status}) — "
+        "aistudio.google.com/apikey dan yangi kalit olib, GEMINI_API_KEY ga qo'ying"
+    )
+
+
 async def _stats_text(db: Database, config: Config, bot: Bot | None = None) -> str:
     today = local_now(config.tz).date()
     s = await db.get_user_stats(today.isoformat(), (today - timedelta(days=6)).isoformat())
@@ -97,15 +121,7 @@ async def _stats_text(db: Database, config: Config, bot: Bot | None = None) -> s
         else "📡 Userlar kanali: ❌ ulanmagan — botni kanalga admin qiling va kanalga /ulash deb yozing"
     )
     sub_line = await _subscription_line(bot, config) if bot is not None else ""
-    if not config.gemini_api_key:
-        gemini_line = "🎙 Gemini (ovoz va rasm): ❌ kalit yo'q — ovozdagi summalar yo'qolishi mumkin, rasm o'qilmaydi"
-    elif not config.gemini_api_key.startswith("AIza"):
-        gemini_line = (
-            "🎙 Gemini (ovoz va rasm): ⚠️ kalit noto'g'ri ko'rinadi (AIza… bilan boshlanishi kerak) — "
-            "aistudio.google.com/apikey dan yangi kalit oling"
-        )
-    else:
-        gemini_line = "🎙 Gemini (ovoz va rasm): ✅ kalit bor"
+    gemini_line = await _gemini_line(config)
     sub_line = f"{sub_line}\n{gemini_line}" if sub_line else gemini_line
     return (
         "🛠 <b>Admin panel</b>\n\n"

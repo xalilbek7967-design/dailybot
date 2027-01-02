@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.config import Config
 from bot.db import DEFAULT_PLAN_CATEGORY, DailyPlan, Database
 from bot.handlers.finance import save_and_reply_parsed_transactions
-from bot.i18n import DEFAULT_LANG, i18n, t
+from bot.i18n import DEFAULT_LANG, adapt_script_to_user_lang, i18n, t
 from bot.keyboards import (
     BTN_PLANS,
     BTN_SKIP,
@@ -49,8 +49,10 @@ def _format_plan_text(plan: DailyPlan, lang: str = DEFAULT_LANG, today: date | N
     if plan.text_content:
         lines.append(f"📌 {html.escape(plan.text_content)}")
     if plan.transcript:
-        lines.append(t("plan_transcript_line", lang, text=html.escape(plan.transcript)))
-    if plan.remind_at:
+        lines.append(t("plan_transcript_line", lang, text=html.escape(adapt_script_to_user_lang(plan.transcript, lang))))
+    if plan.repeat_daily and plan.event_time:
+        lines.append(t("plan_repeat_daily_line", lang, time=html.escape(plan.event_time)))
+    elif plan.remind_at:
         remind_state = t("plan_reminder_sent" if plan.reminded else "plan_reminder_auto", lang)
         remind_display = f"{format_date_display(plan.remind_at[:10], lang=lang)} {plan.remind_at[11:16]}"
         lines.append(t("plan_reminder_line", lang, time=html.escape(remind_display), state=remind_state))
@@ -250,6 +252,7 @@ async def receive_plan_content(
             telegram_file_id=file_id,
             event_time=parsed.event_time,
             remind_at=parsed.remind_at,
+            repeat_daily=parsed.repeat_daily,
         )
         await state.clear()
         await message.answer(t("plan_saved_auto", lang), reply_markup=main_menu_keyboard(lang))
@@ -374,6 +377,7 @@ async def smart_voice_or_audio_handler(
         telegram_file_id=file_id,
         event_time=parsed_plan.event_time,
         remind_at=parsed_plan.remind_at,
+        repeat_daily=parsed_plan.repeat_daily,
     )
     await message.answer(
         t("voice_plan_saved", lang) + _format_plan_text(plan, lang, today=now.date()),

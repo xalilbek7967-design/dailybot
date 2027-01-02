@@ -1,11 +1,12 @@
 from __future__ import annotations
 import json
+import re
 from pathlib import Path
 
 DEFAULT_LANG = "uz_latn"
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
-    "uz_latn": "🇺🇿 Oʻzbekcha (Lotin)",
+    "uz_latn": "🇺🇿 Özbekça (Lotin)",
     "uz_cyrl": "🇺🇿 Ўзбекча (Кирилл)",
     "ru": "🇷🇺 Русский",
     "en": "🇬🇧 English",
@@ -36,11 +37,49 @@ def cyr_to_lat(text: str) -> str:
             res.append(rep)
     return "".join(res)
 
+# New Uzbek Latin alphabet (law ÖRQ-1184, in force from 22.04.2027):
+# oʻ -> ö, gʻ -> ğ, sh -> ş, ch -> ç, and the separating apostrophe is written ʼ.
+_APOSTROPHES = "'’‘ʻ`"
+_NEW_LATIN_PAIRS = (
+    ("Oʻ", "Ö"), ("oʻ", "ö"), ("Gʻ", "Ğ"), ("gʻ", "ğ"),
+    ("SH", "Ş"), ("Sh", "Ş"), ("sh", "ş"), ("CH", "Ç"), ("Ch", "Ç"), ("ch", "ç"),
+)
+# Markup, placeholders, commands, links and @names are never respelled
+_KEEP_RE = re.compile(r"<[^>]*>|\{[^}]*\}|/[A-Za-z_]+|https?://\S+|@\w+")
+_OLD_LATIN_TRANS = str.maketrans({
+    "ö": "o'", "Ö": "O'", "ğ": "g'", "Ğ": "G'", "ş": "sh", "Ş": "Sh", "ç": "ch", "Ç": "Ch", "ʼ": "'",
+})
+
+
+def _respell(part: str) -> str:
+    part = re.sub(rf"([OoGg])[{_APOSTROPHES}]", r"\1ʻ", part)
+    for old, new in _NEW_LATIN_PAIRS:
+        part = part.replace(old, new)
+    # What is left between two letters is the tutuq belgisi: ta'lim -> taʼlim
+    return re.sub(rf"(?<=[^\W\d_])[{_APOSTROPHES}](?=[^\W\d_])", "ʼ", part)
+
+
+def to_new_latin(text: str) -> str:
+    """Uzbek Latin text in the new alphabet: 'O'zbekcha, choy, shahar' -> 'Özbekça, çoy, şahar'."""
+    out, pos = [], 0
+    for m in _KEEP_RE.finditer(text):
+        out.append(_respell(text[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_respell(text[pos:]))
+    return "".join(out)
+
+
+def to_old_latin(text: str) -> str:
+    """Back to the letters the parser knows: 'çiqim 50 ming, tölov' -> "chiqim 50 ming, to'lov"."""
+    return text.translate(_OLD_LATIN_TRANS)
+
+
 def adapt_script_to_user_lang(text: str, user_lang: str) -> str:
     if not text:
         return ""
     if user_lang == "uz_latn":
-        return cyr_to_lat(text)
+        return to_new_latin(cyr_to_lat(text))
     return text
 
 def normalize_lang(lang: str | None) -> str:
@@ -69,8 +108,15 @@ class I18nManager:
         return text.format(**kwargs) if kwargs else text
 
     def variants(self, key: str) -> frozenset[str]:
-        """The text of `key` in every language (to match reply-keyboard buttons)."""
-        return frozenset(self.get(key, lang) for lang in SUPPORTED_LANGUAGES)
+        """The text of `key` in every language (to match reply-keyboard buttons).
+
+        Old-alphabet spellings of the Uzbek Latin text stay valid, so a keyboard sent
+        before the switch to the new alphabet ("💸 Chiqim") still works.
+        """
+        texts = {self.get(key, lang) for lang in SUPPORTED_LANGUAGES}
+        old = to_old_latin(self.get(key, DEFAULT_LANG))
+        texts |= {old, old.replace("'", "ʻ")}
+        return frozenset(texts)
 
     def category(self, name: str, lang: str = DEFAULT_LANG) -> str:
         """Categories are stored in Uzbek Latin; show them in the user's language.

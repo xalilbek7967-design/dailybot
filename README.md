@@ -26,6 +26,10 @@ Kirim-chiqimlarni nazorat qilish, qoldiq balansni kuzatish, **Excel (.xlsx)** fo
   - foydalanuvchilar soni (jami, bugun, 7 kunda yangi va faol);
   - **📢 Hammaga xabar yuborish** — matn, rasm, video yoki ovozli xabar, tasdiqlagandan keyin barcha userlarga boradi va hisobot keladi.
 - **Yangi userlar kanali:** admin botni o'z kanaliga **administrator** (xabar yozish huquqi bilan) qilib qo'shsa, kanal avtomatik ulanadi. Shundan keyin botga kirgan har bir yangi user kanalga ism, @username, ID, til va sana bilan yoziladi. Eski userlar ro'yxati: `/admin` → **📋 Ro'yxatni kanalga yuborish**.
+- **Qarzlar ro'yxati:** **📊 Balans va Hisobot** ichida kimga qancha qarz berganingiz (qaytgani ayirib) va kimdan qancha olganingiz odam bo'yicha ko'rinadi. "Qarzimni qaytardim" alohida kategoriya.
+- **Kunlik hisobot 21:00 da:** o'sha kuni kirim/chiqim yozgan har bir foydalanuvchiga kunning ro'yxati va jami avtomatik yuboriladi.
+- **Har kuni takrorlanadigan reja:** `har kuni soat 9 da kitob o'qishim kerak` — har kuni aynan 9:00 da eslatadi. Bir martalik reja (`ertaga soat 10 da ...`) 30 daqiqa oldin eslatiladi.
+- **Yangi o'zbek lotin alifbosi** (ÖRQ-1184): «Özbekça (Lotin)» tanlanganda bot Ş, Ç, Ğ, Ö, ʼ harflari bilan javob beradi; foydalanuvchi eski yoki yangi harflarda yozsa ham tushunadi.
 - **Ro'yxatdan o'tish:** `/start` → kanalga obuna → til → **ism familiya** → **telefon raqam** (tugma bilan yoki yozib). Ma'lumotlar Telegram ID bilan userlar kanaliga (kanal ulanmagan bo'lsa adminga) yuboriladi. Admin `/admin` → **📥 Foydalanuvchilar (Excel)** yoki `/users` orqali hammasini `.xlsx` qilib yuklab oladi. O'chirish: `.env` da `REQUIRE_REGISTRATION=0`.
 - **Operator bilan aloqa:** user **ℹ️ Yordam** → **👨‍💼 Operator bilan bog'lanish** ni bossa adminga xabar keladi. User yozganlari adminga boradi; admin **✍️ Javob yozish** tugmasi yoki oddiy Telegram «Reply» bilan javob beradi.
 

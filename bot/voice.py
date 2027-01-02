@@ -58,7 +58,8 @@ Listen carefully and return JSON only.
    - Money received ("akamdan 100 ming oldim", "Sardor 50 ming berdi", "получил зарплату 3 млн") = income.
    - Debts are normal income/expense:
      "qarz oldim" / "взял в долг" -> income "🤝 Qarz oldim";
-     "qarz berdim" / "qarzimni qaytardim" / "дал в долг" / "вернул долг" -> expense "🤝 Qarz berdim";
+     "qarz berdim" / "дал в долг" -> expense "🤝 Qarz berdim";
+     paying back my own debt ("qarzimni qaytardim" / "вернул долг") -> expense "🔄 Qarzimni qaytardim";
      someone returned money they owed me ("qarzini qaytardi" / "вернули долг") -> income "🔄 Qarz qaytishi".
    - Salary/avans/зарплата/аванс -> "💼 Oylik maosh". If nothing fits: "➕ Boshqa kirim" / "📌 Boshqa chiqim".
    - "due" (debts only): if the speaker says when the debt comes back or must be paid back

@@ -95,7 +95,7 @@ async def test_registration_undo_debt_reminder_and_users_excel(tmp_path: Path) -
         own = Contact(phone_number="998901234567", first_name="Jasur", user_id=USER.id)
         await dp.feed_update(bot, _msg(7, USER, contact=own))
         assert await db.is_user_registered(USER.id)
-        assert "Ro'yxatdan o'tdingiz" in _answers(bot)[-2]["text"]
+        assert "Röyxatdan ötdingiz" in _answers(bot)[-2]["text"]
 
         # No channel connected -> the registration goes to the admin, with the IDs
         posts = [c for c in bot.calls if c[0] == "send_message"]

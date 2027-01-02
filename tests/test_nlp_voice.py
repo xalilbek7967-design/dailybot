@@ -10,7 +10,7 @@ def _simple(text: str) -> list[tuple[str, float, str]]:
 def test_debts_stay_in_income_expense() -> None:
     assert _simple("Sardordan besh yuz ming qarz oldim") == [("income", 500000.0, "🤝 Qarz oldim")]
     assert _simple("Jasurga uch yuz ming qarz berdim") == [("expense", 300000.0, "🤝 Qarz berdim")]
-    assert _simple("Anvarga qarzimni qaytardim yuz ming") == [("expense", 100000.0, "🤝 Qarz berdim")]
+    assert _simple("Anvarga qarzimni qaytardim yuz ming") == [("expense", 100000.0, "🔄 Qarzimni qaytardim")]
     assert _simple("Akam qarzini qaytardi ikki yuz ming") == [("income", 200000.0, "🔄 Qarz qaytishi")]
 
 

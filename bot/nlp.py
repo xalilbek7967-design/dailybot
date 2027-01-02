@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
+from bot.i18n import to_new_latin, to_old_latin
+
 # Uzbek/Russian Cyrillic -> Latin transliteration for script-independent parsing
 _CYR_MAP: dict[str, str] = {
     "а": "a", "б": "b", "в": "v", "г": "g", "ғ": "g'", "д": "d",
@@ -24,8 +26,11 @@ def has_cyrillic(text: str) -> bool:
 
 
 def cyrillic_to_latin(text: str) -> str:
-    """Transliterate Uzbek/Russian Cyrillic to lowercase-compatible Latin for matching."""
-    cleaned = _APOS_RE.sub("'", text)
+    """Transliterate Uzbek/Russian Cyrillic to lowercase-compatible Latin for matching.
+
+    New-alphabet letters (ş, ç, ğ, ö) become the digraphs the keyword lists use.
+    """
+    cleaned = _APOS_RE.sub("'", to_old_latin(text))
     if not _CYR_RE.search(cleaned):
         return cleaned
     out: list[str] = []
@@ -96,7 +101,9 @@ _UNIT_ALT = (
 
 _NUMERIC_AMOUNT_RE = re.compile(
     # Optional currency glued to the number/unit ("5000so'm", "50mingsum") is part of the match
-    rf"(?<!\d)(\d{{1,3}}(?:[\s_]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)\s*({_UNIT_ALT})?(?:so'm|som|sum|uzs)?(?=\s|$|[,.;!?])",
+    # A case ending is kept too: "200 mingga" / "50 ming so'mga" (= paid for) -> group 3
+    rf"(?<!\d)(\d{{1,3}}(?:[\s_]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)\s*({_UNIT_ALT})?"
+    rf"(?:\s?(?:so'm|som|sum|uzs))?(ga|ka|lik|dan)?(?=\s|$|[,.;!?])",
     re.IGNORECASE,
 )
 
@@ -128,7 +135,7 @@ EXPENSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "osh", "palov", "shashlik", "somsa", "lag'mon", "lagmon", "non",
             "go'sht", "gosht", "tovuq", "baliq", "sut", "qatiq", "meva",
             "sabzavot", "kartoshka", "piyoz", "bozor", "supermarket", "korzinka",
-            "havas", "makro", "choy", "kofe", "ichimlik", "cola", "pepsi",
+            "havas", "makro", "choy", "kofe", "ichimlik", "cola", "kola", "pepsi", "fanta",
             "kafe", "restoran", "fastfood", "burger", "lavash", "shaurma",
             "pizza", "pitsa", "shirinlik", "tort", "shakar", "yog'", "yog", "suv", "tuxum",
             # Russian (transliterated)
@@ -278,6 +285,7 @@ _NOISE_WORDS = {
     "qarz", "qarzga", "qaytaradi", "qaytarib", "beradi", "berishi", "qaytarishi",
     "kerak", "muddat", "muddati", "ertaga", "indin", "keyin", "so'ng", "song",
     "kuni", "kun", "da", "ga", "qaytaraman", "beraman", "dolg", "vernet", "vernyot", "otdast",
+    "qarzim", "qarzimni", "qarzini", "qarzni", "qaytardi", "qaytardim", "berdi",
     # Russian (transliterated)
     "dohod", "rashod", "prihod", "dengi", "sum", "kupil", "kupila",
     "potratil", "potratila", "oplatil", "oplatila", "zaplatil", "zaplatila",
@@ -298,10 +306,23 @@ class ParsedTransactionItem:
 
 
 DEBT_CATEGORIES = ("🤝 Qarz berdim", "🤝 Qarz oldim")
+def debt_person(note: str) -> str:
+    """'Sardorga' / 'Sardordan' / 'akamdan' -> 'Sardor' / 'Sardor' / 'Akam': one name per person."""
+    words = (note or "").split()
+    if not words:
+        return "—"
+    name = re.sub(r"(?:ning|lardan|larga|dan|ga|ka|qa|ni|da)$", "", words[0].strip(",.!?;:"), flags=re.I)
+    name = name or words[0]
+    return name[:1].upper() + name[1:]
+
+
+# Every category that moves a debt, for the "who owes whom" list in the balance report
+DEBT_ALL_CATEGORIES = DEBT_CATEGORIES + ("🔄 Qarz qaytishi", "🔄 Qarzimni qaytardim")
 
 
 def normalize_uzbek_spoken_numbers(text: str) -> str:
     """Convert Uzbek/Russian spoken number sequences (Latin or Cyrillic) into digits."""
+    text = to_old_latin(text)
     work = cyrillic_to_latin(text) if has_cyrillic(text) else text
     tokens = work.split()
     out: list[str] = []
@@ -418,6 +439,9 @@ def classify_category(tx_type: str, text: str) -> str:
             if any(w in low for w in _DEBT_RETURN_WORDS) and "qaytardim" not in low:
                 return "🔄 Qarz qaytishi"
             return "🤝 Qarz oldim"
+        # Paying back my own debt is not lending: "qarzimni qaytardim", "вернул долг"
+        if re.search(r"qarzimni|qarzni qaytardim|qaytardim|vernul|vernula", low):
+            return "🔄 Qarzimni qaytardim"
         return "🤝 Qarz berdim"
     table = INCOME_KEYWORDS if tx_type == "income" else EXPENSE_KEYWORDS
     for category, keywords in table:
@@ -588,7 +612,12 @@ def _adjust_hour(hour: int, low: str, has_leading_zero: bool) -> int:
     ):
         if 1 <= hour <= 11:
             hour += 12
-    elif any(w in low for w in ("ertalab", "saharda", "kechasi", "utrom", "utra", "noch", "morning", " am")):
+    elif any(
+        w in low
+        for w in ("ertalab", "saharda", "kechasi", "utrom", "utra", "noch", "morning", " am",
+                  # waking up is a morning thing: "soat 7 da turishim kerak"
+                  "turish", "turaman", "uyg'on", "vstat", "vstayu", "prosnu", "wake")
+    ):
         if ("kechasi" in low or "noch" in low) and hour == 12:
             hour = 0
     elif not has_leading_zero and 1 <= hour <= 7:
@@ -700,7 +729,7 @@ _COUNT_UNIT_RE = re.compile(
     r"^\s*(?:ta|dona|kg|kilo\w*|gr|gramm?|litr|l|metr|sht|shtuk\w*|pachka|qop|juft)\b",
     re.IGNORECASE,
 )
-_CURRENCY_RE = re.compile(r"(?:so'm|som|sum|uzs)$", re.IGNORECASE)
+_CURRENCY_RE = re.compile(r"(?:so'm|som|sum|uzs)(?:ga|ka|lik|dan)?$", re.IGNORECASE)
 
 # Finance verbs close an entry: "oylik oldim | 200 ming go'sht oldim | 50 ming benzin quydim"
 _ENTRY_END_WORDS = frozenset({
@@ -806,6 +835,7 @@ def parse_natural_transactions(
     if not raw_text or not raw_text.strip():
         return []
 
+    new_alphabet = bool(re.search(r"[şçğöŞÇĞÖ]", raw_text))
     normalized = normalize_uzbek_spoken_numbers(raw_text.strip())
     # Ignore obvious time/date tokens like '14:30', 'soat 15 da', '20.12.2026', 'в 15:00'
     if forced_tx_type is None:
@@ -862,15 +892,24 @@ def parse_natural_transactions(
             continue
 
         words = _PLACEHOLDER_RE.sub(" ", clause)
+        inferred = _infer_tx_type(words, fallback_type=None)
+        if (
+            inferred == "income"
+            and (match.group(3) or "").lower() in ("ga", "ka")
+            and not any(cue in cyrillic_to_latin(words).lower() for cue in _INCOME_CUES)
+        ):
+            inferred = "expense"
         tx_type = (
             forced_tx_type
-            or _infer_tx_type(words, fallback_type=None)
+            or inferred
             or _type_from_words(words)
             or global_type
             # Default to expense if user wrote "<amount> <thing>" like "50ming taksi"
             or "expense"
         )
         note = _clean_note(clause, match.span())
+        if new_alphabet:  # keep the user's own spelling: "çoy", not "choy"
+            note = to_new_latin(note)
         # The note has "qarz" removed as noise, so debts are read from the whole clause
         category = classify_category(tx_type, words if re.search(r"qarz|dolg", words.lower()) else (note or words))
         due_at = None
@@ -984,6 +1023,13 @@ class ParsedPlan:
     event_time: str | None
     remind_at: str | None
     lead_minutes: int
+    repeat_daily: bool = False
+
+
+_DAILY_RE = re.compile(
+    r"\bhar\s+kun|\bhar\s+ertalab|\bhar\s+kech|\bkundalik\b|\bkazhd\w*\s+den|\bkajd\w*\s+den|"
+    r"\bezhednevn|\bejednevn|\bevery\s*day\b|\bdaily\b"
+)
 
 
 def classify_plan_category(text: str) -> str:
@@ -1110,6 +1156,7 @@ def parse_natural_plan(
         explicit_date = True
 
     # 2. Time extraction + smart 24h inference
+    repeat_daily = bool(_DAILY_RE.search(low))
     time_parts = _parse_spoken_hour_phrase(low)
     event_time_str: str | None = None
     remind_at_str: str | None = None
@@ -1134,7 +1181,11 @@ def parse_natural_plan(
         event_time_str = event_dt.strftime("%H:%M")
 
         remind_dt = event_dt - timedelta(minutes=default_lead_minutes)
-        if remind_dt > now:
+        if repeat_daily:
+            # "Har kuni soat 9 da kitob o'qish": the reminder rings at that time every day
+            remind_at_str = event_dt.strftime("%Y-%m-%d %H:%M")
+            lead_used = 0
+        elif remind_dt > now:
             remind_at_str = remind_dt.strftime("%Y-%m-%d %H:%M")
             lead_used = default_lead_minutes
         elif event_dt > now:
@@ -1152,4 +1203,5 @@ def parse_natural_plan(
         event_time=event_time_str,
         remind_at=remind_at_str,
         lead_minutes=lead_used,
+        repeat_daily=repeat_daily and event_time_str is not None,
     )

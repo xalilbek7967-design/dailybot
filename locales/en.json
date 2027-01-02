@@ -146,7 +146,7 @@
   "moved_overdue_toast": "⏭ Moved {count} plan(s) to today!",
   "clean_done_toast": "🧹 Cleared {count} completed plan(s)!",
   "clean_done_result": "🧹 <b>Completed plans cleared:</b> {count}.",
-  "digest_enabled_toast": "🔔 Daily digest enabled! (08:30 plans, 21:00 daily spending)",
+  "digest_enabled_toast": "🔔 Morning reminder on! (today's plans at 08:30). The daily income/expense report comes every day at 21:00 anyway.",
   "digest_disabled_toast": "🔕 Daily digest disabled.",
   "digest_overdue_part": "\n⏭ Overdue from previous days: <b>{count}</b>",
   "digest_morning": "🌅 <b>Good morning!</b>\nPlans for today: <b>{count}</b>{extra}",
@@ -272,5 +272,12 @@
   "debt_due_hint": "💡 Tell me when it will be paid back too (e.g. <i>«returns on 15 January»</i>) and I will remind you that day.",
   "tx_undone": "❌ <b>Cancelled</b> — {count} entries removed.",
   "tx_undone_toast": "Cancelled",
-  "cat:💰 Qarz eslatmasi": "💰 Debt reminder"
+  "cat:💰 Qarz eslatmasi": "💰 Debt reminder",
+  "saved_totals": "🧾 {count} entries: 🟢 income <b>{income}</b>, 🔴 expense <b>{expense}</b>",
+  "evening_report_title": "🌙 <b>Daily report</b> — today's income and expenses:",
+  "cat:🔄 Qarzimni qaytardim": "🔄 Repaid my debt",
+  "debts_title": "🤝 <b>Debts (current):</b>",
+  "debts_lent_title": "📤 I lent — they owe me (total <b>{total}</b>):",
+  "debts_borrowed_title": "📥 I borrowed — I owe (total <b>{total}</b>):",
+  "plan_repeat_daily_line": "🔁 I remind you every day at <b>{time}</b>"
 }

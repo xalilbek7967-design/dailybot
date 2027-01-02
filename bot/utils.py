@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, AsyncIterator
 
-from bot.i18n import DEFAULT_LANG, t
+from bot.i18n import DEFAULT_LANG, t, to_old_latin
 
 _UNIT_MULTIPLIERS: dict[str, float] = {
     "mlrd": 1_000_000_000,
@@ -54,7 +54,7 @@ _QUICK_TX_RE = re.compile(
 
 
 def _to_latin_lower(text: str) -> str:
-    return text.lower().translate(_CYR_UNIT_MAP)
+    return to_old_latin(text).lower().translate(_CYR_UNIT_MAP)
 
 
 def parse_amount(raw: str) -> float | None:

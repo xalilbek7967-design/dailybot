@@ -204,7 +204,7 @@ async def test_full_end_to_end_finance_plans_excel_voice_and_reminders(tmp_path:
         # 6. Menu navigation works cleanly even inside FinanceForm.waiting_smart_entry
         await dp.feed_update(bot, _msg_update(9, user, chat, text="💸 Chiqim"))
         await dp.feed_update(bot, _msg_update(10, user, chat, text="📊 Balans va Hisobot"))
-        assert "2 775 000 so'm" in bot.sent_calls[-1]["data"]["text"]
+        assert "2 775 000 söm" in bot.sent_calls[-1]["data"]["text"]
 
         # 7. Excel export callback inside Balans va Hisobot
         bal_msg = Message(message_id=100, date=fixed_now, chat=chat, from_user=user, text="balance")

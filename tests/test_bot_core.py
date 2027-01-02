@@ -40,8 +40,8 @@ def test_parse_quick_transaction() -> None:
 
 
 def test_format_money() -> None:
-    assert format_money(3_000_000) == "3 000 000 so'm"
-    assert format_money(45_500) == "45 500 so'm"
+    assert format_money(3_000_000) == "3 000 000 söm"
+    assert format_money(45_500) == "45 500 söm"
 
 
 def test_parse_reminder_time() -> None:
@@ -115,14 +115,14 @@ async def test_database_finance_plans_and_excel(tmp_path: Path) -> None:
     txs = await db.get_transactions(user_id, start_iso, end_iso)
     excel_io = build_finance_excel("Ali Valiyev", label, summary, txs, plans)
     wb = openpyxl.load_workbook(excel_io, data_only=False)
-    assert wb.sheetnames == ["Umumiy hisobot", "Kirim va Chiqimlar", "Kunlik rejalar"]
+    assert wb.sheetnames == ["Umumiy hisobot", "Kirim va Çiqimlar", "Kunlik rejalar"]
 
     ws_sum = wb["Umumiy hisobot"]
     assert ws_sum["B6"].value == 3_000_000
     assert ws_sum["B7"].value == 170_000
     assert ws_sum["B8"].value == 2_830_000
 
-    ws_tx = wb["Kirim va Chiqimlar"]
+    ws_tx = wb["Kirim va Çiqimlar"]
     assert ws_tx["E2"].value == 3_000_000
     assert ws_tx["E3"].value == -120_000
     assert ws_tx["E5"].value == "=SUM(E2:E4)"

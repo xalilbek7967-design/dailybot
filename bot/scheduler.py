@@ -3,14 +3,14 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from datetime import datetime, tzinfo
+from datetime import datetime, timedelta, tzinfo
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.db import Database
-from bot.i18n import DEFAULT_LANG, i18n, normalize_lang, t
+from bot.i18n import DEFAULT_LANG, adapt_script_to_user_lang, i18n, normalize_lang, t
 from bot.keyboards import reminder_quick_keyboard
 from bot.utils import format_date_display, format_money, local_now, period_bounds
 
@@ -29,7 +29,7 @@ async def send_plan_reminder(bot: Bot, plan, lang: str = DEFAULT_LANG) -> None:
     if plan.text_content:
         body_parts.append(f"📝 {html.escape(plan.text_content)}")
     if plan.transcript:
-        body_parts.append(f"🗣 <i>{html.escape(plan.transcript)}</i>")
+        body_parts.append(f"🗣 <i>{html.escape(adapt_script_to_user_lang(plan.transcript, lang))}</i>")
     caption = "\n".join(body_parts)
     markup = reminder_quick_keyboard(plan.id, lang)
 
@@ -126,22 +126,20 @@ async def _maybe_send_daily_digests(bot: Bot, db: Database, now: datetime) -> No
 
     if "21:00" <= hm < "22:30" and await db.get_setting("last_evening_digest_date") != today_iso:
         await db.set_setting("last_evening_digest_date", today_iso)
-        for user_id in await db.get_digest_user_ids():
+        from bot.handlers.finance import _build_balance_report
+
+        # Every user who saved something today gets the day's list (in order) and totals
+        for user_id in await db.get_user_ids_with_transactions_on(today_iso):
             try:
-                summary = await db.get_balance_summary(user_id, today_iso, today_iso)
-                if summary.total_income <= 0 and summary.total_expense <= 0:
-                    continue
                 lang = normalize_lang(await db.get_user_lang(user_id))
-                text = t(
-                    "digest_evening",
-                    lang,
-                    income=format_money(summary.total_income, lang),
-                    expense=format_money(summary.total_expense, lang),
-                    balance=format_money(summary.balance, lang),
-                )
+                report, _ = await _build_balance_report(db, user_id, "today", now.date(), lang)
+                text = t("evening_report_title", lang) + "\n\n" + report
                 markup = InlineKeyboardMarkup(
                     inline_keyboard=[
-                        [InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="bal:today")]
+                        [
+                            InlineKeyboardButton(text=t("btn_period_today", lang), callback_data="bal:today"),
+                            InlineKeyboardButton(text=t("btn_excel", lang), callback_data="excel:today"),
+                        ]
                     ]
                 )
                 await bot.send_message(chat_id=user_id, text=text, reply_markup=markup)
@@ -149,6 +147,17 @@ async def _maybe_send_daily_digests(bot: Bot, db: Database, now: datetime) -> No
                 continue
             except Exception as exc:
                 logger.warning("Evening digest failed for %s: %s", user_id, exc)
+
+
+async def _after_reminder(db: Database, plan, now: datetime) -> None:
+    """One-off plans are done reminding; daily ones ring again tomorrow at the same time."""
+    if not plan.repeat_daily or not plan.remind_at:
+        await db.mark_reminded(plan.id)
+        return
+    nxt = datetime.strptime(plan.remind_at, "%Y-%m-%d %H:%M").replace(tzinfo=now.tzinfo)
+    while nxt <= now:  # the bot may have been offline for a few days
+        nxt += timedelta(days=1)
+    await db.reschedule_daily_plan(plan.id, nxt.date().isoformat(), nxt.strftime("%Y-%m-%d %H:%M"))
 
 
 async def reminder_loop(
@@ -167,7 +176,7 @@ async def reminder_loop(
                 try:
                     lang = normalize_lang(await db.get_user_lang(plan.user_id))
                     await send_plan_reminder(bot, plan, lang)
-                    await db.mark_reminded(plan.id)
+                    await _after_reminder(db, plan, now)
                 except (TelegramForbiddenError, TelegramBadRequest) as exc:
                     # User blocked the bot or file/chat is invalid: retrying every 20s forever is pointless
                     logger.warning("Reminder %s dropped: %s", plan.id, exc)

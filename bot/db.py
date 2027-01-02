@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS daily_plans (
     remind_at TEXT,
     reminded INTEGER NOT NULL DEFAULT 0,
     is_done INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    repeat_daily INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_plans_user_date
@@ -143,8 +144,11 @@ CREATE TABLE IF NOT EXISTS {s}.daily_plans (
     remind_at TEXT,
     reminded INTEGER NOT NULL DEFAULT 0,
     is_done INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    repeat_daily INTEGER NOT NULL DEFAULT 0
 );
+
+ALTER TABLE {s}.daily_plans ADD COLUMN IF NOT EXISTS repeat_daily INTEGER NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_plans_user_date
     ON {s}.daily_plans (user_id, plan_date);
@@ -193,6 +197,7 @@ class DailyPlan:
     reminded: bool
     is_done: bool
     created_at: str
+    repeat_daily: bool = False
 
 
 @dataclass(frozen=True)
@@ -268,6 +273,10 @@ class _SqliteBackend:
                     )
                 if "event_time" not in cols:
                     await conn.execute("ALTER TABLE daily_plans ADD COLUMN event_time TEXT")
+                if "repeat_daily" not in cols:
+                    await conn.execute(
+                        "ALTER TABLE daily_plans ADD COLUMN repeat_daily INTEGER NOT NULL DEFAULT 0"
+                    )
             cursor = await conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
             if await cursor.fetchone() is not None:
                 cursor = await conn.execute("PRAGMA table_info(users)")
@@ -533,6 +542,14 @@ class Database:
             (user_id, created_at, 1 if enabled else 0),
         )
 
+    async def get_user_ids_with_transactions_on(self, day_iso: str) -> list[int]:
+        """Everyone who saved at least one income/expense on this day (evening report)."""
+        rows = await self._b.fetchall(
+            "SELECT DISTINCT user_id FROM transactions WHERE created_at >= ? AND created_at < ?",
+            (day_iso, _next_day_iso(day_iso)),
+        )
+        return sorted(int(r[0]) for r in rows)
+
     async def get_digest_user_ids(self) -> list[int]:
         rows = await self._b.fetchall("SELECT user_id FROM users WHERE daily_digest = 1")
         return [int(r[0]) for r in rows]
@@ -784,6 +801,7 @@ class Database:
         telegram_file_id: str | None = None,
         event_time: str | None = None,
         remind_at: str | None = None,
+        repeat_daily: bool = False,
     ) -> DailyPlan:
         """Create a daily plan and return the DailyPlan object without an extra SELECT."""
         plan_id = await self.add_plan(
@@ -797,6 +815,7 @@ class Database:
             telegram_file_id=telegram_file_id,
             event_time=event_time,
             remind_at=remind_at,
+            repeat_daily=repeat_daily,
         )
         return DailyPlan(
             id=plan_id,
@@ -812,6 +831,7 @@ class Database:
             reminded=False,
             is_done=False,
             created_at=created_at,
+            repeat_daily=repeat_daily,
         )
 
     async def add_plan(
@@ -826,15 +846,16 @@ class Database:
         telegram_file_id: str | None = None,
         event_time: str | None = None,
         remind_at: str | None = None,
+        repeat_daily: bool = False,
     ) -> int:
         """Create a daily plan (text, voice, or audio) and return its ID."""
         return await self._b.insert(
             """
             INSERT INTO daily_plans (
                 user_id, plan_date, kind, category, text_content, transcript,
-                telegram_file_id, event_time, remind_at, reminded, is_done, created_at
+                telegram_file_id, event_time, remind_at, reminded, is_done, created_at, repeat_daily
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
             """,
             (
                 user_id,
@@ -847,12 +868,13 @@ class Database:
                 event_time,
                 remind_at,
                 created_at,
+                1 if repeat_daily else 0,
             ),
         )
 
     _PLAN_COLUMNS = (
         "id, user_id, plan_date, kind, category, text_content, transcript, "
-        "telegram_file_id, event_time, remind_at, reminded, is_done, created_at"
+        "telegram_file_id, event_time, remind_at, reminded, is_done, created_at, repeat_daily"
     )
 
     async def get_plans(
@@ -866,7 +888,7 @@ class Database:
         query = f"SELECT {self._PLAN_COLUMNS} FROM daily_plans WHERE user_id = ?"
         params: list[object] = [user_id]
         if plan_date:
-            query += " AND plan_date = ?"
+            query += " AND (plan_date = ? OR repeat_daily = 1)"
             params.append(plan_date)
         if start_date:
             query += " AND plan_date >= ?"
@@ -988,13 +1010,30 @@ class Database:
             FROM daily_plans
             WHERE remind_at IS NOT NULL
               AND reminded = 0
-              AND is_done = 0
+              AND (is_done = 0 OR repeat_daily = 1)
               AND remind_at <= ?
             ORDER BY remind_at ASC
             """,
             (now_iso_minute,),
         )
         return [self._row_to_plan(row) for row in rows]
+
+    async def reschedule_daily_plan(self, plan_id: int, plan_date: str, remind_at: str) -> None:
+        """A repeating plan after its reminder: same time on the next day, not done yet."""
+        await self._b.execute(
+            "UPDATE daily_plans SET plan_date = ?, remind_at = ?, reminded = 0, is_done = 0 WHERE id = ?",
+            (plan_date, remind_at, plan_id),
+        )
+
+    async def get_debt_transactions(self, user_id: int, categories: Sequence[str]) -> list[Transaction]:
+        """Every lend/borrow/return entry of the user, oldest first (for the debts list)."""
+        marks = ", ".join("?" for _ in categories)
+        rows = await self._b.fetchall(
+            "SELECT id, user_id, tx_type, amount, category, note, created_at FROM transactions "
+            f"WHERE user_id = ? AND category IN ({marks}) ORDER BY created_at ASC, id ASC",
+            (user_id, *categories),
+        )
+        return [self._row_to_tx(row) for row in rows]
 
     async def mark_reminded(self, plan_id: int) -> None:
         """Mark a plan reminder as delivered."""
@@ -1080,4 +1119,5 @@ class Database:
             reminded=bool(row[10]),
             is_done=bool(row[11]),
             created_at=str(row[12]),
+            repeat_daily=bool(row[13]) if len(row) > 13 else False,
         )

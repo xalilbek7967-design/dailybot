@@ -30,6 +30,7 @@ EXPENSE_CATEGORIES: list[str] = [
     "📱 Aloqa / Internet",
     "🎓 Ta'lim / Kurslar",
     "🤝 Qarz berdim",
+    "🔄 Qarzimni qaytardim",
     "🎉 Dam olish / Boshqa",
     "📌 Boshqa chiqim",
 ]

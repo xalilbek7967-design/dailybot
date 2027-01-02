@@ -17,7 +17,7 @@ from aiogram.types import (
 from bot.config import Config, EXPENSE_CATEGORIES, INCOME_CATEGORIES
 from bot.db import BalanceSummary, Database, Transaction, summarize_transactions
 from bot.excel_export import build_finance_excel
-from bot.i18n import DEFAULT_LANG, i18n, t
+from bot.i18n import DEFAULT_LANG, adapt_script_to_user_lang, i18n, t, to_old_latin
 from bot.keyboards import (
     BTN_BACK,
     BTN_BALANCE,
@@ -34,7 +34,9 @@ from bot.keyboards import (
     quick_or_manual_keyboard,
 )
 from bot.nlp import (
+    DEBT_ALL_CATEGORIES,
     DEBT_PLAN_CATEGORY,
+    debt_person,
     ParsedTransactionItem,
     classify_category,
     parse_natural_plan,
@@ -222,7 +224,10 @@ async def save_and_reply_parsed_transactions(
     saved_ids: list[int] = []
     debt_lines: list[str] = []
     now_minute = now.strftime("%Y-%m-%d %H:%M")
-    for item in items:
+    numbered = len(items) > 1
+    total_income = sum(i.amount for i in items if i.tx_type == "income")
+    total_expense = sum(i.amount for i in items if i.tx_type == "expense")
+    for n, item in enumerate(items, start=1):
         tx_id = await db.add_transaction(
             user_id=user_id,
             tx_type=item.tx_type,
@@ -233,8 +238,10 @@ async def save_and_reply_parsed_transactions(
         )
         saved_ids.append(tx_id)
         note_part = f" — <i>{html.escape(item.note)}</i>" if item.note else ""
+        # Several entries are listed in the order they were said, numbered
         saved_lines.append(
-            f"{_type_icon(item.tx_type, lang)}: <b>{format_money(item.amount, lang)}</b> | "
+            (f"{n}. " if numbered else "")
+            + f"{_type_icon(item.tx_type, lang)}: <b>{format_money(item.amount, lang)}</b> | "
             f"{html.escape(i18n.category(item.category, lang))}{note_part}"
         )
         if item.category in ("🤝 Qarz berdim", "🤝 Qarz oldim"):
@@ -255,9 +262,19 @@ async def save_and_reply_parsed_transactions(
 
     parts: list[str] = []
     if heard_text:
-        parts.append(t("heard", lang, text=html.escape(heard_text)))
+        parts.append(t("heard", lang, text=html.escape(adapt_script_to_user_lang(heard_text, lang))))
     parts.append(t("saved_title", lang))
     parts.extend(saved_lines)
+    if numbered:
+        parts.append(
+            t(
+                "saved_totals",
+                lang,
+                count=len(items),
+                income=format_money(total_income, lang),
+                expense=format_money(total_expense, lang),
+            )
+        )
     if debt_lines:
         parts.append("")
         parts.extend(debt_lines)
@@ -501,7 +518,38 @@ async def _build_balance_report(
         is_today=(period_key == "today"),
         today_txs=today_txs,
     )
-    return text, bool(cycle_start)
+    debts = await _debts_block(db, user_id, lang)
+    return (f"{text}\n\n{debts}" if debts else text), bool(cycle_start)
+
+
+async def _debts_block(db: Database, user_id: int, lang: str) -> str:
+    """Who still owes me and whom I still owe, per person, over all time (returns subtracted)."""
+    lent: dict[str, float] = {}
+    borrowed: dict[str, float] = {}
+    for tx in await db.get_debt_transactions(user_id, DEBT_ALL_CATEGORIES):
+        who = debt_person(tx.note)
+        if tx.category == "🤝 Qarz berdim":
+            lent[who] = lent.get(who, 0.0) + tx.amount
+        elif tx.category == "🔄 Qarz qaytishi":
+            lent[who] = lent.get(who, 0.0) - tx.amount
+        elif tx.category == "🤝 Qarz oldim":
+            borrowed[who] = borrowed.get(who, 0.0) + tx.amount
+        else:  # "🔄 Qarzimni qaytardim"
+            borrowed[who] = borrowed.get(who, 0.0) - tx.amount
+
+    def section(title_key: str, people: dict[str, float]) -> list[str]:
+        rows = sorted(((w, a) for w, a in people.items() if a > 0.5), key=lambda r: -r[1])
+        if not rows:
+            return []
+        total = sum(a for _, a in rows)
+        out = [t(title_key, lang, total=format_money(total, lang))]
+        out += [f"• {html.escape(w)}: <b>{format_money(a, lang)}</b>" for w, a in rows[:15]]
+        return out
+
+    lines = section("debts_lent_title", lent) + section("debts_borrowed_title", borrowed)
+    if not lines:
+        return ""
+    return "\n".join([t("debts_title", lang)] + lines)
 
 
 @router.message(Command("balans"))
@@ -810,7 +858,7 @@ async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, con
 async def freeform_text_handler(message: Message, state: FSMContext, db: Database, config: Config, lang: str) -> None:
     """Detect natural-language finance messages or clear plans; avoid saving casual chat as plans."""
     raw = message.text.strip()
-    low = raw.lower()
+    low = to_old_latin(raw).lower()
 
     now = local_now(config.tz)
     items = parse_natural_transactions(raw, forced_tx_type=None, now=now)
@@ -856,6 +904,7 @@ async def freeform_text_handler(message: Message, state: FSMContext, db: Databas
         telegram_file_id=None,
         event_time=parsed_plan.event_time,
         remind_at=parsed_plan.remind_at,
+        repeat_daily=parsed_plan.repeat_daily,
     )
     from bot.handlers.plans import _format_plan_text
     from bot.keyboards import plan_saved_keyboard

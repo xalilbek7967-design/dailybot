@@ -146,7 +146,7 @@
   "moved_overdue_toast": "⏭ Перенесено планов на сегодня: {count}",
   "clean_done_toast": "🧹 Удалено выполненных планов: {count}",
   "clean_done_result": "🧹 <b>Выполненные планы очищены:</b> {count}.",
-  "digest_enabled_toast": "🔔 Ежедневная сводка включена! (08:30 — планы, 21:00 — расходы за день)",
+  "digest_enabled_toast": "🔔 Утреннее напоминание включено! (в 08:30 — планы на день). Отчёт о доходах и расходах приходит каждый день в 21:00 в любом случае.",
   "digest_disabled_toast": "🔕 Ежедневная сводка выключена.",
   "digest_overdue_part": "\n⏭ Осталось с прошлых дней: <b>{count}</b>",
   "digest_morning": "🌅 <b>Доброе утро!</b>\nПланов на сегодня: <b>{count}</b>{extra}",
@@ -272,5 +272,12 @@
   "debt_due_hint": "💡 Скажите и срок возврата (например: <i>«вернёт 15 января»</i>) — я напомню в тот день.",
   "tx_undone": "❌ <b>Отменено</b> — удалено записей: {count}.",
   "tx_undone_toast": "Отменено",
-  "cat:💰 Qarz eslatmasi": "💰 Напоминание о долге"
+  "cat:💰 Qarz eslatmasi": "💰 Напоминание о долге",
+  "saved_totals": "🧾 Всего записей: {count} — 🟢 доход <b>{income}</b>, 🔴 расход <b>{expense}</b>",
+  "evening_report_title": "🌙 <b>Отчёт за день</b> — ваши доходы и расходы сегодня:",
+  "cat:🔄 Qarzimni qaytardim": "🔄 Вернул долг",
+  "debts_title": "🤝 <b>Долги (на сейчас):</b>",
+  "debts_lent_title": "📤 Я дал в долг — должны вернуть (всего <b>{total}</b>):",
+  "debts_borrowed_title": "📥 Я взял в долг — мне вернуть (всего <b>{total}</b>):",
+  "plan_repeat_daily_line": "🔁 Напоминаю каждый день в <b>{time}</b>"
 }

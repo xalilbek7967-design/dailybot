@@ -13,6 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     BufferedInputFile,
     CallbackQuery,
+    Chat,
     ChatMemberUpdated,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -227,6 +228,30 @@ async def cb_broadcast_go(
 # ===================== New-user log channel =====================
 
 
+def _is_subscription_channel(chat: Chat, config: Config) -> bool:
+    """The public channel users must join: the bot is admin there only to check subscriptions."""
+    required = (config.required_channel or "").strip()
+    if not required:
+        return False
+    if required.lstrip("-").isdigit():
+        return str(chat.id) == required
+    return (chat.username or "").lower() == required.lstrip("@").lower()
+
+
+async def _tell_admins(bot: Bot, config: Config, text: str) -> None:
+    for admin_id in config.admin_ids:
+        try:
+            await bot.send_message(admin_id, text)
+        except Exception:
+            pass
+
+
+_SUBSCRIPTION_CHANNEL_NOTE = (
+    "✅ «{title}» — majburiy obuna kanali. Bot bu yerda faqat obunani tekshiradi, "
+    "foydalanuvchi ma'lumotlari bu kanalga <b>yozilmaydi</b> (userlar kanali o'zgarmadi)."
+)
+
+
 @router.my_chat_member(F.chat.type == "channel")
 async def bot_added_to_channel(event: ChatMemberUpdated, bot: Bot, db: Database, config: Config) -> None:
     """Admin adds the bot to a channel as administrator -> it becomes the user-log channel."""
@@ -235,6 +260,10 @@ async def bot_added_to_channel(event: ChatMemberUpdated, bot: Bot, db: Database,
         return
     if not config.is_admin(event.from_user.id):
         logger.warning("Admin bo'lmagan %s botni %s kanaliga qo'shdi, e'tiborsiz", event.from_user.id, event.chat.id)
+        return
+    if _is_subscription_channel(event.chat, config):
+        # Never post names and phone numbers to the public channel people subscribe to
+        await _tell_admins(bot, config, _SUBSCRIPTION_CHANNEL_NOTE.format(title=html.escape(event.chat.title or "kanal")))
         return
     await db.set_setting(LOG_CHANNEL_KEY, str(event.chat.id))
     title = html.escape(event.chat.title or "kanal")
@@ -267,6 +296,13 @@ async def channel_connect_command(message: Message, bot: Bot, db: Database, conf
     """Fallback: write /ulash in the channel. Works even if the bot was added while it was offline."""
     if not await _channel_has_our_admin(bot, message.chat.id, config):
         await message.answer("⛔️ Bu kanal adminlari orasida bot egasi yo'q, ulanmadi.")
+        return
+    if _is_subscription_channel(message.chat, config):
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await _tell_admins(bot, config, _SUBSCRIPTION_CHANNEL_NOTE.format(title=html.escape(message.chat.title or "kanal")))
         return
     await db.set_setting(LOG_CHANNEL_KEY, str(message.chat.id))
     try:

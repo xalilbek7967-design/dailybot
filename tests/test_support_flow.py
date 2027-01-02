@@ -150,7 +150,8 @@ async def test_channel_connect_with_ulash_command(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     config = Config(bot_token="1:T", db_path=tmp_path / "u.db", timezone_name="Asia/Tashkent",
-                    tz=resolve_timezone("Asia/Tashkent"), openai_api_key=None, admin_ids=frozenset({ADMIN.id}))
+                    tz=resolve_timezone("Asia/Tashkent"), openai_api_key=None, admin_ids=frozenset({ADMIN.id}),
+                    required_channel="@aqrablochin")
     db = Database(config.db_path)
     await db.init()
     dp = Dispatcher()
@@ -172,5 +173,12 @@ async def test_channel_connect_with_ulash_command(tmp_path: Path) -> None:
         bot.get_chat_administrators = AsyncMock(return_value=[SimpleNamespace(user=SimpleNamespace(id=ADMIN.id))])
         await dp.feed_update(bot, post(2, mine))
         assert await db.get_setting("log_channel_id") == str(mine.id)
+
+        # The public channel users must join is only for the subscription check:
+        # connecting it keeps the private users channel
+        public = Chat(id=-100333, type="channel", title="aqrab lochin", username="AqrabLochin")
+        await dp.feed_update(bot, post(3, public))
+        assert await db.get_setting("log_channel_id") == str(mine.id)
+        assert any(c[0] == "send_message" and "majburiy obuna kanali" in c[1][0][1] for c in bot.calls)
     finally:
         await db.close()

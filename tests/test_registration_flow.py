@@ -208,3 +208,33 @@ async def test_registered_user_who_left_the_channel_is_stopped_everywhere(tmp_pa
         assert (await db.get_balance_summary(gone.id)).total_expense == 50_000
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_update_post_with_start_button(tmp_path: Path) -> None:
+    from bot.handlers.admin import _run_broadcast
+
+    config = Config(bot_token="1:T", db_path=tmp_path / "b.db", timezone_name="Asia/Tashkent",
+                    tz=resolve_timezone("Asia/Tashkent"), openai_api_key=None,
+                    admin_ids=frozenset({ADMIN.id}), require_registration=True)
+    db = Database(config.db_path)
+    await db.init()
+    dp = Dispatcher()
+    dp["db"], dp["config"] = db, config
+    dp.include_router(setup_routers())
+    bot = _fake_bot()
+    bot.copy_message = AsyncMock(side_effect=lambda *a, **k: bot.calls.append(("copy_message", (a, k))))
+    reader = User(id=903, is_bot=False, first_name="Vali")
+    await db.ensure_user(reader.id, "Vali", "", "2027-01-02 10:00:00")
+    await db.set_user_lang(reader.id, "ru", "2027-01-02 10:00:00")
+    try:
+        await _run_broadcast(bot, db, ADMIN.id, ADMIN.id, 77, with_start=True)
+        (copy,) = [c for c in bot.calls if c[0] == "copy_message"]
+        button = copy[1][1]["reply_markup"].inline_keyboard[0][0]
+        assert (button.text, button.callback_data) == ("🚀 Начать", "start:go")
+
+        # Pressing it continues like /start: this user still has to register
+        await dp.feed_update(bot, _cb(1, reader, "start:go"))
+        assert "Регистрация" in _answers(bot)[-1]["text"]
+    finally:
+        await db.close()

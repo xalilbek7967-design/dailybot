@@ -292,5 +292,6 @@
   "payment_reminder_set": "⏰ <b>{date} {time}</b> da eslataman: {what} — {amount}",
   "payment_reminder_set_monthly": "⏰ Har oyning <b>{day}-sanasi {time}</b> da eslataman (birinçisi {date}): {what} — {amount}",
   "plan_repeat_monthly_line": "🔁 Har oyning {day}-sanasi soat <b>{time}</b> da eslataman",
-  "voice_amounts_missing": "⚠️ <b>Baʼzi summalar eşitilmadi.</b> Ovozda summasi tuşib qolgan narsa saqlanmadi — uni yozib yuboring yoki qaytadan aniqroq ayting (masalan: «20 million sömga tuning»)."
+  "voice_amounts_missing": "⚠️ <b>Baʼzi summalar eşitilmadi.</b> Ovozda summasi tuşib qolgan narsa saqlanmadi — uni yozib yuboring yoki qaytadan aniqroq ayting (masalan: «20 million sömga tuning»).",
+  "btn_start_bot": "🚀 Boşlaş"
 }

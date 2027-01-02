@@ -99,6 +99,15 @@ async def cmd_start(
     await continue_onboarding(message, user, state, db, config, lang)
 
 
+@router.callback_query(F.data == "start:go")
+async def cb_start_button(callback: CallbackQuery, state: FSMContext, db: Database, config: Config, lang: str) -> None:
+    """"Boshlash" under an update announcement: the same as sending /start."""
+    await state.clear()
+    await callback.answer()
+    if callback.message:
+        await continue_onboarding(callback.message, callback.from_user, state, db, config, lang)
+
+
 @router.callback_query(F.data == "sub:check")
 async def cb_check_subscription(
     callback: CallbackQuery,

@@ -203,19 +203,31 @@ async def receive_broadcast(message: Message, state: FSMContext, db: Database, c
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="✅ Ha, yuborish", callback_data="adm:bc_go")],
+                [InlineKeyboardButton(text="🚀 «Boshlash» tugmasi bilan yuborish", callback_data="adm:bc_go_start")],
                 [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="flow:cancel")],
             ]
         ),
     )
 
 
-async def _run_broadcast(bot: Bot, db: Database, admin_id: int, from_chat: int, msg_id: int) -> None:
+def start_button(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+    """Under an update announcement: works like /start (channel check, registration, menu)."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=t("btn_start_bot", lang), callback_data="start:go")]]
+    )
+
+
+async def _run_broadcast(
+    bot: Bot, db: Database, admin_id: int, from_chat: int, msg_id: int, with_start: bool = False
+) -> None:
     user_ids = await db.get_all_user_ids()
     sent = blocked = failed = 0
     for uid in user_ids:
+        # The button speaks the user's own language
+        markup = start_button(normalize_lang(await db.get_user_lang(uid))) if with_start else None
         for _attempt in range(2):
             try:
-                await bot.copy_message(chat_id=uid, from_chat_id=from_chat, message_id=msg_id)
+                await bot.copy_message(chat_id=uid, from_chat_id=from_chat, message_id=msg_id, reply_markup=markup)
                 sent += 1
                 break
             except TelegramRetryAfter as exc:
@@ -240,7 +252,7 @@ async def _run_broadcast(bot: Bot, db: Database, admin_id: int, from_chat: int, 
     )
 
 
-@router.callback_query(AdminForm.confirm_broadcast, F.data == "adm:bc_go")
+@router.callback_query(AdminForm.confirm_broadcast, F.data.in_({"adm:bc_go", "adm:bc_go_start"}))
 async def cb_broadcast_go(
     callback: CallbackQuery, state: FSMContext, bot: Bot, db: Database, config: Config
 ) -> None:
@@ -250,7 +262,10 @@ async def cb_broadcast_go(
     data = await state.get_data()
     await state.clear()
     task = asyncio.create_task(
-        _run_broadcast(bot, db, callback.from_user.id, data["bc_chat"], data["bc_msg"])
+        _run_broadcast(
+            bot, db, callback.from_user.id, data["bc_chat"], data["bc_msg"],
+            with_start=callback.data == "adm:bc_go_start",
+        )
     )
     _background.add(task)
     task.add_done_callback(_background.discard)

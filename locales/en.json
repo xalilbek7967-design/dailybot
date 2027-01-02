@@ -304,5 +304,6 @@
   "payment_reminder_set": "⏰ I will remind you on <b>{date} at {time}</b>: {what} — {amount}",
   "payment_reminder_set_monthly": "⏰ I will remind you every month on day <b>{day} at {time}</b> (first on {date}): {what} — {amount}",
   "plan_repeat_monthly_line": "🔁 I remind you every month on day {day} at <b>{time}</b>",
-  "voice_amounts_missing": "⚠️ <b>Some amounts were not heard.</b> Items whose amount got lost were not saved — type them or say them again more clearly (e.g. \"tuning 20 million\")."
+  "voice_amounts_missing": "⚠️ <b>Some amounts were not heard.</b> Items whose amount got lost were not saved — type them or say them again more clearly (e.g. \"tuning 20 million\").",
+  "btn_start_bot": "🚀 Start"
 }

@@ -107,8 +107,14 @@ class LanguageMiddleware(BaseMiddleware):
 
 # user_id -> monotonic time until which "subscribed" is trusted without asking Telegram again.
 # Every update used to wait for getChatMember; a confirmed subscriber is now re-checked every 10 min.
-_SUB_CACHE_S = 600.0
+# A member who leaves the channel is also dropped at once by the chat_member update handler.
+_SUB_CACHE_S = 300.0
 _sub_cache: dict[int, float] = {}
+
+
+def forget_subscription(user_id: int) -> None:
+    """The user left the channel: the next message checks with Telegram again."""
+    _sub_cache.pop(user_id, None)
 
 
 async def check_user_subscribed(bot: Any, user_id: int, channel: str, use_cache: bool = True) -> bool:
@@ -133,7 +139,12 @@ async def check_user_subscribed(bot: Any, user_id: int, channel: str, use_cache:
 
 
 class SubscriptionMiddleware(BaseMiddleware):
-    """Enforce mandatory channel subscription before allowing bot usage."""
+    """Enforce mandatory channel subscription before allowing bot usage.
+
+    Every message (text, voice, photo, /start) and every button of a user who is not in
+    the channel gets the subscription screen instead, admins included: the channel owner
+    counts as subscribed, so only admins who really left the channel are stopped.
+    """
 
     async def __call__(
         self,
@@ -147,10 +158,6 @@ class SubscriptionMiddleware(BaseMiddleware):
         lang: str = data.get("lang", DEFAULT_LANG)
 
         if not config or not config.required_channel or not bot or not user or user.is_bot:
-            return await handler(event, data)
-
-        # Admins always bypass subscription check
-        if config.is_admin(user.id):
             return await handler(event, data)
 
         # Allow sub:check callback to be processed by handler

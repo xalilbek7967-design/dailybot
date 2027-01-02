@@ -7,9 +7,9 @@ from typing import Sequence
 from bot.db import Transaction
 from bot.nlp import debt_person
 
-_LENT_PLUS = ("🤝 Qarz berdim",)
+_LENT_PLUS = ("🤝 Qarz berdim", "📋 Menga qarzdor")
 _LENT_MINUS = ("🔄 Qarz qaytishi",)
-_BORROWED_PLUS = ("🤝 Qarz oldim", "🏦 Kredit oldim")
+_BORROWED_PLUS = ("🤝 Qarz oldim", "🏦 Kredit oldim", "📋 Mening qarzim")
 _BORROWED_MINUS = ("🔄 Qarzimni qaytardim", "🏦 Kredit to'lovi")
 
 

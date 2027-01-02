@@ -284,5 +284,12 @@
   "xl_debts_i_owe": "Men qaytarişim kerak",
   "xl_debt_person": "Kim",
   "xl_total": "Jami",
-  "xl_debt_history": "Qarz yozuvlari (hammasi)"
+  "xl_debt_history": "Qarz yozuvlari (hammasi)",
+  "icon_debt_record": "📋 Qarz (hisobda)",
+  "debts_title_period": "🤝 <b>Qarzlar — {period}:</b>",
+  "payment_default_note": "tölov",
+  "payment_plan_text": "💳 Tölov vaqti: {what} — {amount}",
+  "payment_reminder_set": "⏰ <b>{date} {time}</b> da eslataman: {what} — {amount}",
+  "payment_reminder_set_monthly": "⏰ Har oyning <b>{day}-sanasi {time}</b> da eslataman (birinçisi {date}): {what} — {amount}",
+  "plan_repeat_monthly_line": "🔁 Har oyning {day}-sanasi soat <b>{time}</b> da eslataman"
 }

@@ -83,6 +83,7 @@ _SCALES: dict[str, int] = {
     "ming": 1_000, "tis": 1_000, "tisyach": 1_000, "tisyachi": 1_000,
     "tisyacha": 1_000, "tisyachu": 1_000,
     "million": 1_000_000, "mln": 1_000_000, "milliona": 1_000_000, "millionov": 1_000_000,
+    "milion": 1_000_000, "milyon": 1_000_000, "millon": 1_000_000,
     "milliard": 1_000_000_000, "mlrd": 1_000_000_000,
     "milliarda": 1_000_000_000, "milliardov": 1_000_000_000,
 }
@@ -94,7 +95,7 @@ _NUM_WORD_SET = (
 
 _UNIT_ALT = (
     r"mlrd|milliardov|milliarda|milliard|"
-    r"mln|millionov|milliona|million|"
+    r"mln|millionov|milliona|million|milion|milyon|millon|"
     r"ming|tisyachu|tisyachi|tisyacha|tisyach|tis|"
     r"k|m|b"
 )
@@ -115,6 +116,9 @@ _UNIT_MULT: dict[str, float] = {
     "b": 1_000_000_000,
     "mln": 1_000_000,
     "million": 1_000_000,
+    "milion": 1_000_000,
+    "milyon": 1_000_000,
+    "millon": 1_000_000,
     "milliona": 1_000_000,
     "millionov": 1_000_000,
     "m": 1_000_000,
@@ -286,7 +290,10 @@ _NOISE_WORDS = {
     "kerak", "muddat", "muddati", "ertaga", "indin", "keyin", "so'ng", "song",
     "kuni", "kun", "da", "ga", "qaytaraman", "beraman", "dolg", "vernet", "vernyot", "otdast",
     "qarzim", "qarzimni", "qarzini", "qarzni", "qaytardi", "qaytardim", "berdi",
-    "qaytarishim", "qaytarish", "qaytarishi", "oldi",
+    "qaytarishim", "qaytarish", "qaytarishi", "oldi", "bor", "qoldi", "berishim", "berishi",
+    "to'lashim", "to'lashi", "menda", "menga", "mendan", "kreditim",
+    "eslat", "eslatib", "eslatgin", "eslating", "men", "meni", "shu", "sumani", "summani", "summasini",
+    "to'layman", "tolayman", "har", "oy", "gacha",
     # Russian (transliterated)
     "dohod", "rashod", "prihod", "dengi", "sum", "kupil", "kupila",
     "potratil", "potratila", "oplatil", "oplatila", "zaplatil", "zaplatila",
@@ -294,6 +301,17 @@ _NOISE_WORDS = {
     "dal", "dala", "segodnya", "vchera", "zavtra", "za", "na", "v", "po",
     "dlya", "ot", "s", "i",
 }
+
+
+@dataclass(frozen=True)
+class PaymentReminder:
+    """'Oylik to'lov 448 ming, 8-yanvargacha to'lashim kerak, soat 10:00 da eslat': no money moves,
+    the user wants to be reminded (every month when they say "har oy")."""
+
+    amount: float
+    note: str
+    due_at: str  # "YYYY-MM-DD HH:MM"
+    monthly: bool
 
 
 @dataclass(frozen=True)
@@ -307,18 +325,60 @@ class ParsedTransactionItem:
 
 
 DEBT_CATEGORIES = ("🤝 Qarz berdim", "🤝 Qarz oldim", "🏦 Kredit oldim")
+_PRONOUNS = frozenset({
+    "men", "meni", "mening", "menda", "menga", "mendan", "biz", "bizni", "bizning", "avo", "ham", "u", "uni",
+    "ya", "mne", "menya", "i", "my", "me",
+})
+
+
 def debt_person(note: str) -> str:
-    """'Sardorga' / 'Sardordan' / 'akamdan' -> 'Sardor' / 'Sardor' / 'Akam': one name per person."""
-    words = (note or "").split()
+    """'Sardorga' / 'Sardordan' / 'akamdan' -> 'Sardor' / 'Sardor' / 'Akam': one name per person.
+
+    A word with a "to / from / of" ending wins over the first word ("Meni avo bankdan" -> "Bank").
+    """
+    words = [w.strip(",.!?;:") for w in (note or "").split()]
+    words = [w for w in words if w and w.lower() not in _PRONOUNS]
     if not words:
         return "—"
-    name = re.sub(r"(?:ning|lardan|larga|dan|ga|ka|qa|ni|da)$", "", words[0].strip(",.!?;:"), flags=re.I)
-    name = name or words[0]
+    suffix = re.compile(r"(?:ning|lardan|larga|dan|ga|ka|qa|ni|da)$", re.I)
+    pick = next((w for w in words if len(w) > 4 and suffix.search(w)), words[0])
+    name = suffix.sub("", pick) or pick
     return name[:1].upper() + name[1:]
 
 
 # Every category that moves a debt, for the "who owes whom" list in the balance report
-DEBT_ALL_CATEGORIES = DEBT_CATEGORIES + ("🔄 Qarz qaytishi", "🔄 Qarzimni qaytardim", "🏦 Kredit to'lovi")
+DEBT_ALL_CATEGORIES = DEBT_CATEGORIES + (
+    "🔄 Qarz qaytishi", "🔄 Qarzimni qaytardim", "🏦 Kredit to'lovi", "📋 Mening qarzim", "📋 Menga qarzdor",
+)
+
+# A sentence about a debt that already exists (no money moves now)
+_I_OWE_RE = re.compile(
+    r"kreditim|kredit(?:im)?\s+(?:bor|qoldi)|qarzim\b[^,.;]*\b(?:bor|qoldi)|qarzim\s+(?:bor|qoldi)"
+    r"|\b(?:kredit|qarz)\w*\s+(?:bor|qoldi)\b|berishim\s+kerak|to'lashim\s+kerak|qaytarishim\s+kerak"
+    r"|ya\s+dolzh|u\s+menya\s+(?:kredit|dolg)|i\s+owe"
+)
+_OWES_ME_RE = re.compile(
+    r"qarzi\s+bor|qarzdor|berishi\s+kerak|qaytarishi\s+kerak|to'lashi\s+kerak|dolzh\w*\s+mne|owes\s+me"
+)
+_MOVED_RE = re.compile(
+    r"\b(?:oldim|oldik|berdim|berdik|to'ladim|toladim|tushdi|keldi|qaytardim|qaytardi|qildim|ketdi|"
+    r"tashladim|o'tkazdim|otkazdim|vzyal|vzyala|dal|dala|poluchil|vernul|oplatil)\b"
+)
+_MONTHLY_RE = re.compile(r"\boyiga\b|\bhar\s+oy|ezhemesyach|v\s+mesyats|per\s+month|monthly")
+
+
+def _existing_debt(words: str) -> str | None:
+    """'50 mln kreditim bor' -> '📋 Mening qarzim'; 'Jasur menga 500 ming berishi kerak' -> '📋 Menga qarzdor'."""
+    low = cyrillic_to_latin(words).lower()
+    if _MOVED_RE.search(low):
+        return None
+    # "Sardorning mendan qarzi bor" is someone else's debt; "qarzim", "berishim" are mine
+    mine = re.search(r"qarzim|kreditim|berishim|to'lashim|qaytarishim|\bmenda\b|ya\s+dolzh|i\s+owe", low)
+    if not mine and (_OWES_ME_RE.search(low) or re.search(r"\bmendan\b[^,.;]*\bqarz", low)):
+        return "📋 Menga qarzdor"
+    if _I_OWE_RE.search(low):
+        return "📋 Mening qarzim"
+    return None
 
 _CREDIT_RE = re.compile(r"kredit|credit|ipotek|mikroqarz|mikrozaym")
 # "... berdim, 20 kundan keyin qaytaradi": lending even without the word "qarz"
@@ -328,6 +388,8 @@ _I_WILL_RETURN_RE = re.compile(r"qaytarishim|qaytaraman|qaytarib beraman|qaytari
 
 def normalize_uzbek_spoken_numbers(text: str) -> str:
     """Convert Uzbek/Russian spoken number sequences (Latin or Cyrillic) into digits."""
+    if "\n" in text:  # each line is its own entry: keep the line breaks for splitting
+        return "\n".join(normalize_uzbek_spoken_numbers(line) for line in text.split("\n"))
     text = to_old_latin(text)
     work = cyrillic_to_latin(text) if has_cyrillic(text) else text
     tokens = work.split()
@@ -410,6 +472,26 @@ def normalize_uzbek_spoken_numbers(text: str) -> str:
     return " ".join(out)
 
 
+_MLN_WORD = r"(?:mln|million|milion|milyon|millon|m)"
+_COMPOUND_RES = (
+    # "2 mlrd 300 mln" -> 2 300 000 000
+    (re.compile(r"(?<![\d.,])(\d+)\s*(?:mlrd|milliard)\s+(\d{1,3})\s*" + _MLN_WORD + r"\b", re.I),
+     lambda m: str(int(m.group(1)) * 1_000_000_000 + int(m.group(2)) * 1_000_000)),
+    # "5 milion 581 ming" / "5 mln 581k" -> 5 581 000
+    (re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*" + _MLN_WORD + r"\s+(\d{1,3})\s*(?:ming|tis\w*|k)\b", re.I),
+     lambda m: str(round(float(m.group(1).replace(",", ".")) * 1_000_000) + int(m.group(2)) * 1_000)),
+    # "5 mln 581 000" -> 5 581 000
+    (re.compile(r"(?<![\d.,])(\d+)\s*" + _MLN_WORD + r"\s+(\d{1,3}\s?\d{3})(?![\d.,])", re.I),
+     lambda m: str(int(m.group(1)) * 1_000_000 + int(m.group(2).replace(" ", "")))),
+)
+
+
+def _merge_compound_amounts(text: str) -> str:
+    for rx, repl in _COMPOUND_RES:
+        text = rx.sub(repl, text)
+    return text
+
+
 def _parse_numeric_token(num_part: str, unit: str | None) -> float | None:
     cleaned = re.sub(r"[\s_]+", "", num_part)
     if "." in cleaned and "," in cleaned:
@@ -461,6 +543,10 @@ def classify_category(tx_type: str, text: str) -> str:
         for kw in keywords:
             if len(kw) <= 3:
                 if re.search(rf"\b{re.escape(kw)}\b", low):
+                    return category
+            elif len(kw) <= 4:
+                # "shim" (trousers) must not match "to'lashim" / "berishim"
+                if re.search(rf"\b{re.escape(kw)}", low):
                     return category
             elif kw in low:
                 return category
@@ -841,16 +927,18 @@ def parse_natural_transactions(
     raw_text: str,
     forced_tx_type: str | None = None,
     now: datetime | None = None,
+    payment_reminders: list[PaymentReminder] | None = None,
 ) -> list[ParsedTransactionItem]:
     """Parse one or more natural Uzbek income/expense entries from text or STT transcript.
 
-    With `now`, a debt's return day ("15-yanvarda qaytaradi") is kept in `due_at`.
+    With `now`, a debt's return day ("15-yanvarda qaytaradi") is kept in `due_at`, and
+    payment plans with a day ("8-yanvargacha to'lashim kerak") are added to `payment_reminders`.
     """
     if not raw_text or not raw_text.strip():
         return []
 
     new_alphabet = bool(re.search(r"[şçğöŞÇĞÖ]", raw_text))
-    normalized = normalize_uzbek_spoken_numbers(raw_text.strip())
+    normalized = _merge_compound_amounts(normalize_uzbek_spoken_numbers(raw_text.strip()))
     # Ignore obvious time/date tokens like '14:30', 'soat 15 da', '20.12.2026', 'в 15:00'
     if forced_tx_type is None:
         has_money_cue = any(
@@ -876,7 +964,7 @@ def parse_natural_transactions(
 
     # Split into candidate clauses on commas, newlines, semicolons, or ' va ' / ' i ' / ' potom '
     raw_clauses = re.split(
-        r"[,\n;]+|(?<=\d)\.\s+|(?<=[a-z'])\.\s+|\s+(?:va|hamda|keyin|so'ng|song|undan\s+keyin|potom|zatem|takje|takzhe|i)\s+",
+        r"[,\n;]+|(?<=\d)\.\s+|(?<=[a-z'])\.\s+|\s+\.\s*|\s+(?:va|hamda|keyin|so'ng|song|undan\s+keyin|potom|zatem|takje|takzhe|i)\s+",
         protected,
         flags=re.IGNORECASE,
     )
@@ -889,9 +977,21 @@ def parse_natural_transactions(
     global_type = forced_tx_type or _infer_tx_type(_PLACEHOLDER_RE.sub(" ", protected), fallback_type=None)
 
     items: list[ParsedTransactionItem] = []
+    # A payment plan whose day comes in the next piece: "har oy 448 ming to'layman. 8-yanvargacha ..."
+    pending_plan: tuple[float, str, bool] | None = None
     for clause in clauses:
         match = _pick_amount(clause, list(_NUMERIC_AMOUNT_RE.finditer(clause)))
         if match is None:
+            if pending_plan and now is not None:
+                due = parse_due_datetime(_restore_dates(clause, phrases), now)
+                if due:
+                    amount_p, note_p, monthly_p = pending_plan
+                    if payment_reminders is not None:
+                        payment_reminders.append(PaymentReminder(
+                            amount=amount_p, note=note_p, due_at=due.strftime("%Y-%m-%d %H:%M"), monthly=monthly_p,
+                        ))
+                    pending_plan = None
+                    continue
             # "..., 15-yanvarda qaytaradi": the return day said apart from the debt itself
             if now is not None and items and not items[-1].due_at:
                 rest = _restore_dates(clause, phrases)
@@ -914,6 +1014,42 @@ def parse_natural_transactions(
             continue
 
         words = _PLACEHOLDER_RE.sub(" ", clause)
+        existing = None if forced_tx_type else _existing_debt(words)
+        monthly = bool(_MONTHLY_RE.search(cyrillic_to_latin(words).lower()))
+        low_words = cyrillic_to_latin(words).lower()
+        asks_reminder = bool(re.search(r"eslat|napomn|remind", low_words))
+        # "har oy 448 ming to'layman" / "oylik to'lov": a regular payment, not salary and not spent yet
+        pays_regularly = monthly and re.search(r"to'la(?:yman|ymiz|b\s+turaman|shim)|to'lov|tolov|platezh|plach", low_words)
+        if (existing and (monthly or asks_reminder)) or pays_regularly:
+            # "oyiga 3 mln to'lashim kerak", "... 8-yanvargacha to'lashim kerak, eslat":
+            # a payment plan, not a new debt or an expense; remind on its day if one is given
+            due = parse_due_datetime(_restore_dates(clause, phrases), now) if now is not None else None
+            note = _clean_note(clause, match.span())
+            note = to_new_latin(note) if new_alphabet else note
+            if due and payment_reminders is not None:
+                payment_reminders.append(PaymentReminder(
+                    amount=amount, note=note, due_at=due.strftime("%Y-%m-%d %H:%M"), monthly=monthly,
+                ))
+            elif not due:
+                pending_plan = (amount, note, monthly)
+            continue
+        if existing:
+            note = _clean_note(clause, match.span())
+            if not note and _CREDIT_RE.search(cyrillic_to_latin(words).lower()):
+                note = "kredit"  # one "Kredit" line in the debts list
+            if new_alphabet:
+                note = to_new_latin(note)
+            due = parse_due_datetime(_restore_dates(clause, phrases), now) if now is not None else None
+            items.append(
+                ParsedTransactionItem(
+                    tx_type="expense" if existing == "📋 Mening qarzim" else "income",
+                    amount=amount,
+                    category=existing,
+                    note=note,
+                    due_at=due.strftime("%Y-%m-%d %H:%M") if due else None,
+                )
+            )
+            continue
         inferred = _infer_tx_type(words, fallback_type=None)
         if (
             inferred == "income"

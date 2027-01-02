@@ -39,6 +39,7 @@ Now it is {now} ({weekday}). Return JSON only.
    - Debts: "qarz berdim" -> expense "🤝 Qarz berdim"; "qarz oldim" -> income "🤝 Qarz oldim";
      returned to me -> income "🔄 Qarz qaytishi"; I paid my debt back -> expense "🔄 Qarzimni qaytardim".
      Bank loan received -> income "🏦 Kredit oldim"; loan payment -> expense "🏦 Kredit to'lovi".
+     A debt that already exists (no money moving now) -> expense "📋 Mening qarzim"; someone owes me -> income "📋 Menga qarzdor".
      If a return day is written, give "due" as "YYYY-MM-DD HH:MM" (day only -> 10:00).
    - Quantities ("2 ta", "1 kg") and dates/times are never amounts.
 3. "plans": tasks to do, one per task line, in order (empty if none). For each:

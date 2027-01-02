@@ -294,5 +294,14 @@
   "xl_debts_i_owe": "Мен қайтаришим керак",
   "xl_debt_person": "Ким",
   "xl_total": "Жами",
-  "xl_debt_history": "Қарз ёзувлари (ҳаммаси)"
+  "xl_debt_history": "Қарз ёзувлари (ҳаммаси)",
+  "cat:📋 Mening qarzim": "📋 Менинг қарзим",
+  "cat:📋 Menga qarzdor": "📋 Менга қарздор",
+  "icon_debt_record": "📋 Қарз (ҳисобда)",
+  "debts_title_period": "🤝 <b>Қарзлар — {period}:</b>",
+  "payment_default_note": "тўлов",
+  "payment_plan_text": "💳 Тўлов вақти: {what} — {amount}",
+  "payment_reminder_set": "⏰ <b>{date} {time}</b> да эслатаман: {what} — {amount}",
+  "payment_reminder_set_monthly": "⏰ Ҳар ойнинг <b>{day}-санаси {time}</b> да эслатаман (биринчиси {date}): {what} — {amount}",
+  "plan_repeat_monthly_line": "🔁 Ҳар ойнинг {day}-санаси соат <b>{time}</b> да эслатаман"
 }

@@ -62,6 +62,9 @@ Listen carefully and return JSON only.
      paying back my own debt ("qarzimni qaytardim" / "вернул долг") -> expense "🔄 Qarzimni qaytardim";
      a bank loan ("kredit oldim" / "взял кредит") -> income "🏦 Kredit oldim", a loan payment -> expense "🏦 Kredit to'lovi";
      money given "to be returned" ("50 mln berdim, 20 kundan keyin qaytaradi") is "🤝 Qarz berdim";
+     a debt that already exists, no money moving now ("50 mln kreditim bor", "Sardorga 2 mln berishim kerak")
+     -> expense "📋 Mening qarzim"; someone owes me ("Jasur menga 500 ming berishi kerak") -> income "📋 Menga qarzdor";
+     a monthly payment plan ("oyiga 3 mln to'lashim kerak") is not an item;
      someone returned money they owed me ("qarzini qaytardi" / "вернули долг") -> income "🔄 Qarz qaytishi".
    - Salary/avans/зарплата/аванс -> "💼 Oylik maosh". If nothing fits: "➕ Boshqa kirim" / "📌 Boshqa chiqim".
    - "due" (debts only): if the speaker says when the debt comes back or must be paid back

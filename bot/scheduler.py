@@ -9,7 +9,8 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.db import Database
+from bot.db import REPEAT_MONTHLY, Database
+from bot.nlp import _add_months
 from bot.i18n import DEFAULT_LANG, adapt_script_to_user_lang, i18n, normalize_lang, t
 from bot.keyboards import reminder_quick_keyboard
 from bot.utils import format_date_display, format_money, local_now, period_bounds
@@ -150,13 +151,16 @@ async def _maybe_send_daily_digests(bot: Bot, db: Database, now: datetime) -> No
 
 
 async def _after_reminder(db: Database, plan, now: datetime) -> None:
-    """One-off plans are done reminding; daily ones ring again tomorrow at the same time."""
+    """One-off plans are done reminding; daily ones ring again tomorrow, monthly ones next month."""
     if not plan.repeat_daily or not plan.remind_at:
         await db.mark_reminded(plan.id)
         return
     nxt = datetime.strptime(plan.remind_at, "%Y-%m-%d %H:%M").replace(tzinfo=now.tzinfo)
-    while nxt <= now:  # the bot may have been offline for a few days
-        nxt += timedelta(days=1)
+    while nxt <= now:  # the bot may have been offline for a while
+        if plan.repeat_daily == REPEAT_MONTHLY:
+            nxt = datetime.combine(_add_months(nxt.date(), 1), nxt.timetz())
+        else:
+            nxt += timedelta(days=1)
     await db.reschedule_daily_plan(plan.id, nxt.date().isoformat(), nxt.strftime("%Y-%m-%d %H:%M"))
 
 

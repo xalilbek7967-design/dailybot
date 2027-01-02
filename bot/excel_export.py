@@ -5,6 +5,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from bot.config import NON_CASH_CATEGORIES
 from bot.db import BalanceSummary, DailyPlan, Transaction, UserRecord
 from bot.debts import DebtSummary
 from bot.i18n import DEFAULT_LANG, i18n, t
@@ -222,7 +223,10 @@ def build_finance_excel(
     ws_tx.freeze_panes = "A2"
 
     # Sort chronologically for clean Excel ledger reading
-    sorted_tx = sorted(transactions, key=lambda tx: (tx.created_at, tx.id))
+    # Existing debts ("kreditim bor") are on the debts sheet, not in the money ledger
+    sorted_tx = sorted(
+        (tx for tx in transactions if tx.category not in NON_CASH_CATEGORIES), key=lambda tx: (tx.created_at, tx.id)
+    )
     for idx, tx in enumerate(sorted_tx, start=1):
         row_idx = idx + 1
         tx_label = t("type_income" if tx.tx_type == "income" else "type_expense", lang)

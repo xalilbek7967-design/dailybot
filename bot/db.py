@@ -9,7 +9,12 @@ from typing import Any, Sequence
 
 import aiosqlite
 
+from bot.config import NON_CASH_CATEGORIES
+
 DEFAULT_PLAN_CATEGORY = "📌 Shaxsiy / Boshqa"
+# daily_plans.repeat_daily: 0 = once, 1 = every day, 2 = every month (same day and time)
+REPEAT_DAILY = 1
+REPEAT_MONTHLY = 2
 
 
 def _next_day_iso(iso_date: str) -> str:
@@ -197,7 +202,7 @@ class DailyPlan:
     reminded: bool
     is_done: bool
     created_at: str
-    repeat_daily: bool = False
+    repeat_daily: int = 0  # 0 once, REPEAT_DAILY, REPEAT_MONTHLY
 
 
 @dataclass(frozen=True)
@@ -228,6 +233,8 @@ def summarize_transactions(transactions: Sequence[Transaction]) -> BalanceSummar
     total_income = 0.0
     total_expense = 0.0
     for tx in transactions:
+        if tx.category in NON_CASH_CATEGORIES:  # existing debts, no money moved
+            continue
         if tx.tx_type == "income":
             total_income += tx.amount
             income_totals[tx.category] = income_totals.get(tx.category, 0.0) + tx.amount
@@ -763,6 +770,9 @@ class Database:
         if end_date:
             where += " AND created_at < ?"
             params.append(_next_day_iso(end_date))
+        # Existing debts ("kreditim bor") are not money moving: keep them out of the balance
+        where += f" AND category NOT IN ({', '.join('?' for _ in NON_CASH_CATEGORIES)})"
+        params.extend(NON_CASH_CATEGORIES)
 
         cat_rows = await self._b.fetchall(
             f"""
@@ -822,7 +832,7 @@ class Database:
             telegram_file_id=telegram_file_id,
             event_time=event_time,
             remind_at=remind_at,
-            repeat_daily=repeat_daily,
+            repeat_daily=int(repeat_daily),
         )
         return DailyPlan(
             id=plan_id,
@@ -838,7 +848,7 @@ class Database:
             reminded=False,
             is_done=False,
             created_at=created_at,
-            repeat_daily=repeat_daily,
+            repeat_daily=int(repeat_daily),
         )
 
     async def add_plan(
@@ -875,7 +885,7 @@ class Database:
                 event_time,
                 remind_at,
                 created_at,
-                1 if repeat_daily else 0,
+                int(repeat_daily),
             ),
         )
 
@@ -1017,7 +1027,7 @@ class Database:
             FROM daily_plans
             WHERE remind_at IS NOT NULL
               AND reminded = 0
-              AND (is_done = 0 OR repeat_daily = 1)
+              AND (is_done = 0 OR repeat_daily > 0)
               AND remind_at <= ?
             ORDER BY remind_at ASC
             """,
@@ -1032,14 +1042,27 @@ class Database:
             (plan_date, remind_at, plan_id),
         )
 
-    async def get_debt_transactions(self, user_id: int, categories: Sequence[str]) -> list[Transaction]:
-        """Every lend/borrow/return entry of the user, oldest first (for the debts list)."""
+    async def get_debt_transactions(
+        self,
+        user_id: int,
+        categories: Sequence[str],
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> list[Transaction]:
+        """Lend/borrow/return entries of the user, oldest first (for the debts list); all time by default."""
         marks = ", ".join("?" for _ in categories)
-        rows = await self._b.fetchall(
+        query = (
             "SELECT id, user_id, tx_type, amount, category, note, created_at FROM transactions "
-            f"WHERE user_id = ? AND category IN ({marks}) ORDER BY created_at ASC, id ASC",
-            (user_id, *categories),
+            f"WHERE user_id = ? AND category IN ({marks})"
         )
+        params: list[object] = [user_id, *categories]
+        if start_date:
+            query += " AND created_at >= ?"
+            params.append(start_date)
+        if end_date:
+            query += " AND created_at < ?"
+            params.append(_next_day_iso(end_date))
+        rows = await self._b.fetchall(query + " ORDER BY created_at ASC, id ASC", params)
         return [self._row_to_tx(row) for row in rows]
 
     async def mark_reminded(self, plan_id: int) -> None:
@@ -1126,5 +1149,5 @@ class Database:
             reminded=bool(row[10]),
             is_done=bool(row[11]),
             created_at=str(row[12]),
-            repeat_daily=bool(row[13]) if len(row) > 13 else False,
+            repeat_daily=int(row[13] or 0) if len(row) > 13 else 0,
         )

@@ -14,8 +14,8 @@ from aiogram.types import (
     Message,
 )
 
-from bot.config import Config, EXPENSE_CATEGORIES, INCOME_CATEGORIES
-from bot.db import BalanceSummary, Database, Transaction, summarize_transactions
+from bot.config import NON_CASH_CATEGORIES, Config, EXPENSE_CATEGORIES, INCOME_CATEGORIES
+from bot.db import REPEAT_MONTHLY, BalanceSummary, Database, Transaction, summarize_transactions
 from bot.debts import summarize_debts
 from bot.excel_export import build_finance_excel
 from bot.i18n import DEFAULT_LANG, adapt_script_to_user_lang, i18n, t, to_old_latin
@@ -35,6 +35,7 @@ from bot.keyboards import (
     quick_or_manual_keyboard,
 )
 from bot.nlp import (
+    PaymentReminder,
     DEBT_ALL_CATEGORIES,
     DEBT_CATEGORIES,
     DEBT_PLAN_CATEGORY,
@@ -87,8 +88,16 @@ def _type_label(tx_type: str, lang: str) -> str:
     return t("type_income" if tx_type == "income" else "type_expense", lang)
 
 
-def _type_icon(tx_type: str, lang: str) -> str:
+def _type_icon(tx_type: str, lang: str, category: str = "") -> str:
+    if category in NON_CASH_CATEGORIES:  # an existing debt: neither income nor expense
+        return t("icon_debt_record", lang)
     return t("icon_income" if tx_type == "income" else "icon_expense", lang)
+
+
+def _tx_sign(tx_type: str, category: str) -> str:
+    if category in NON_CASH_CATEGORIES:
+        return "📋 "
+    return "🟢 +" if tx_type == "income" else "🔴 -"
 
 
 def _format_summary_text(
@@ -123,7 +132,7 @@ def _format_summary_text(
         if today_txs:
             ordered = list(reversed(today_txs[:25]))
             for tx in ordered:
-                sign = "🟢 +" if tx.tx_type == "income" else "🔴 -"
+                sign = _tx_sign(tx.tx_type, tx.category)
                 time_part = tx.created_at[11:16] if len(tx.created_at) >= 16 else ""
                 note_part = f" — <i>{html.escape(tx.note)}</i>" if tx.note else ""
                 lines.append(
@@ -216,6 +225,7 @@ async def save_and_reply_parsed_transactions(
     heard_text: str | None = None,
     lang: str = DEFAULT_LANG,
     heard_key: str = "heard",
+    reminders: list[PaymentReminder] | None = None,
 ) -> None:
     """Save one or more parsed transactions and send a clean categorized confirmation.
 
@@ -230,8 +240,9 @@ async def save_and_reply_parsed_transactions(
     debt_lines: list[str] = []
     now_minute = now.strftime("%Y-%m-%d %H:%M")
     numbered = len(items) > 1
-    total_income = sum(i.amount for i in items if i.tx_type == "income")
-    total_expense = sum(i.amount for i in items if i.tx_type == "expense")
+    cash = [i for i in items if i.category not in NON_CASH_CATEGORIES]
+    total_income = sum(i.amount for i in cash if i.tx_type == "income")
+    total_expense = sum(i.amount for i in cash if i.tx_type == "expense")
     for n, item in enumerate(items, start=1):
         tx_id = await db.add_transaction(
             user_id=user_id,
@@ -246,7 +257,7 @@ async def save_and_reply_parsed_transactions(
         # Several entries are listed in the order they were said, numbered
         saved_lines.append(
             (f"{n}. " if numbered else "")
-            + f"{_type_icon(item.tx_type, lang)}: <b>{format_money(item.amount, lang)}</b> | "
+            + f"{_type_icon(item.tx_type, lang, item.category)}: <b>{format_money(item.amount, lang)}</b> | "
             f"{html.escape(i18n.category(item.category, lang))}{note_part}"
         )
         if item.category in DEBT_CATEGORIES:
@@ -280,15 +291,48 @@ async def save_and_reply_parsed_transactions(
                 expense=format_money(total_expense, lang),
             )
         )
+    # "Oylik to'lov 448 ming, 8-yanvargacha to'lashim kerak, eslat": reminders, no money moved
+    first_plan_id = None
+    for rem in reminders or []:
+        what = html.escape(rem.note or t("payment_default_note", lang))
+        plan = await db.add_plan_returning(
+            user_id=user_id,
+            plan_date=rem.due_at[:10],
+            kind="text",
+            created_at=created_at,
+            category=DEBT_PLAN_CATEGORY,
+            text_content=t("payment_plan_text", lang, what=rem.note or t("payment_default_note", lang),
+                           amount=format_money(rem.amount, lang)),
+            event_time=rem.due_at[11:16],
+            remind_at=rem.due_at,
+            repeat_daily=REPEAT_MONTHLY if rem.monthly else 0,
+        )
+        first_plan_id = first_plan_id or plan.id
+        debt_lines.append(
+            t(
+                "payment_reminder_set_monthly" if rem.monthly else "payment_reminder_set",
+                lang,
+                date=html.escape(format_date_display(rem.due_at[:10], today=now.date(), lang=lang)),
+                time=rem.due_at[11:16],
+                day=rem.due_at[8:10].lstrip("0"),
+                what=what,
+                amount=format_money(rem.amount, lang),
+            )
+        )
     if debt_lines:
         parts.append("")
         parts.extend(debt_lines)
     parts.append("\n" + await _month_balance_line(db, user_id, config, lang))
 
-    await message.answer(
-        "\n".join(parts),
-        reply_markup=undo_keyboard(min(saved_ids), max(saved_ids), lang) if saved_ids else main_menu_keyboard(lang),
-    )
+    if saved_ids:
+        markup = undo_keyboard(min(saved_ids), max(saved_ids), lang)
+    elif first_plan_id:
+        from bot.keyboards import plan_saved_keyboard
+
+        markup = plan_saved_keyboard(first_plan_id, lang)
+    else:
+        markup = main_menu_keyboard(lang)
+    await message.answer("\n".join(parts), reply_markup=markup)
 
 
 @router.message(Command("kirim"))
@@ -500,36 +544,42 @@ async def _build_balance_report(
     eff_start, active_cycle = _effective_start(period_key, start_iso, cycle_start)
     today_iso = today.isoformat()
     today_txs: list[Transaction] | None = None
+    # Each period shows only its own entries: no "today" line inside the month report
     if period_key == "today":
         today_txs = await db.get_transactions(user_id, eff_start, end_iso)
         summary = summarize_transactions(today_txs)
-        today_summary = None
-    elif period_key == "prev_month":
-        summary = await db.get_balance_summary(user_id, eff_start, end_iso)
-        today_summary = None
     else:
-        today_eff, _ = _effective_start("today", today_iso, cycle_start)
-        summary, today_summary = await asyncio.gather(
-            db.get_balance_summary(user_id, eff_start, end_iso),
-            db.get_balance_summary(user_id, today_eff, today_iso),
-        )
+        summary = await db.get_balance_summary(user_id, eff_start, end_iso)
     text = _format_summary_text(
         summary,
         label,
-        today_summary=today_summary,
+        today_summary=None,
         today_iso=today_iso,
         lang=lang,
         cycle_start=active_cycle,
         is_today=(period_key == "today"),
         today_txs=today_txs,
     )
-    debts = await _debts_block(db, user_id, lang)
+    if period_key == "all":
+        debts = await _debts_block(db, user_id, lang)
+    else:
+        debts = await _debts_block(db, user_id, lang, eff_start, end_iso, label)
     return (f"{text}\n\n{debts}" if debts else text), bool(cycle_start)
 
 
-async def _debts_block(db: Database, user_id: int, lang: str) -> str:
-    """Who still owes me and whom I still owe, per person, over all time (returns subtracted)."""
-    debts = summarize_debts(await db.get_debt_transactions(user_id, DEBT_ALL_CATEGORIES))
+async def _debts_block(
+    db: Database,
+    user_id: int,
+    lang: str,
+    start_iso: str | None = None,
+    end_iso: str | None = None,
+    period_label: str | None = None,
+) -> str:
+    """Who owes me and whom I owe, per person, returns subtracted.
+
+    Without a period: everything still open. With one: only that period's debt entries.
+    """
+    debts = summarize_debts(await db.get_debt_transactions(user_id, DEBT_ALL_CATEGORIES, start_iso, end_iso))
 
     def section(title_key: str, rows: list[tuple[str, float]]) -> list[str]:
         if not rows:
@@ -542,7 +592,12 @@ async def _debts_block(db: Database, user_id: int, lang: str) -> str:
     lines = section("debts_lent_title", debts.lent) + section("debts_borrowed_title", debts.borrowed)
     if not lines:
         return ""
-    return "\n".join([t("debts_title", lang)] + lines)
+    title = (
+        t("debts_title_period", lang, period=html.escape(period_label))
+        if period_label
+        else t("debts_title", lang)
+    )
+    return "\n".join([title] + lines)
 
 
 @router.message(Command("balans"))
@@ -620,7 +675,7 @@ async def _render_recent_transactions(db: Database, user_id: int, lang: str) -> 
     lines = [t("recent_title", lang)]
     buttons: list[list[InlineKeyboardButton]] = []
     for idx, tx in enumerate(txs, start=1):
-        icon = "🟢 +" if tx.tx_type == "income" else "🔴 -"
+        icon = _tx_sign(tx.tx_type, tx.category)
         note_part = f" ({html.escape(tx.note)})" if tx.note else ""
         date_short = format_date_display(tx.created_at[:10], lang=lang)[:5]
         time_short = tx.created_at[11:16]
@@ -814,8 +869,8 @@ async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, con
         transactions, plans, debt_txs = await asyncio.gather(
             db.get_transactions(user_id, start_iso, end_iso),
             db.get_plans(user_id, start_date=start_iso, end_date=end_iso),
-            # Debts are all-time: who owes whom does not depend on the chosen period
-            db.get_debt_transactions(user_id, DEBT_ALL_CATEGORIES),
+            # Same period as the rest of the file ("all" = everything still open)
+            db.get_debt_transactions(user_id, DEBT_ALL_CATEGORIES, start_iso, end_iso),
         )
         summary = summarize_transactions(transactions)
 
@@ -858,9 +913,10 @@ async def freeform_text_handler(message: Message, state: FSMContext, db: Databas
     low = to_old_latin(raw).lower()
 
     now = local_now(config.tz)
-    items = parse_natural_transactions(raw, forced_tx_type=None, now=now)
-    if items:
-        await save_and_reply_parsed_transactions(message, db, config, items, lang=lang)
+    reminders: list[PaymentReminder] = []
+    items = parse_natural_transactions(raw, forced_tx_type=None, now=now, payment_reminders=reminders)
+    if items or reminders:
+        await save_and_reply_parsed_transactions(message, db, config, items, lang=lang, reminders=reminders)
         return
 
     # Direct balance questions -> show balance report immediately

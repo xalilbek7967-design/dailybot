@@ -171,3 +171,40 @@ async def test_subscription_is_the_first_step_even_for_members(tmp_path: Path) -
         assert "Ism va familiyangizni" in _answers(bot)[-1]["text"]
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_registered_user_who_left_the_channel_is_stopped_everywhere(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    config = Config(bot_token="1:T", db_path=tmp_path / "l.db", timezone_name="Asia/Tashkent",
+                    tz=resolve_timezone("Asia/Tashkent"), openai_api_key=None,
+                    admin_ids=frozenset({ADMIN.id}), require_registration=True,
+                    required_channel="@aqrablochin")
+    db = Database(config.db_path)
+    await db.init()
+    dp = Dispatcher()
+    dp["db"], dp["config"] = db, config
+    dp.include_router(setup_routers())
+    bot = _fake_bot()
+    gone = User(id=902, is_bot=False, first_name="Bek")
+    await db.set_user_lang(gone.id, "uz_latn", "2027-01-02 10:00:00")
+    await db.set_user_registration(gone.id, "Bek Aliyev", "+998901111111", "2027-01-02 10:00:00")
+    status = {"value": "left"}
+    bot.get_chat_member = AsyncMock(side_effect=lambda **_: SimpleNamespace(status=status["value"]))
+    try:
+        # /start, an entry, a button, even an admin: the channel comes first
+        for n, update in enumerate([_msg(1, gone, "/start"), _msg(2, gone, "50 ming taksi"),
+                                    _cb(3, gone, "bal:today"), _msg(4, ADMIN, "/admin")], start=1):
+            await dp.feed_update(bot, update)
+            markup = [c for c in bot.calls if c[0] == "SendMessage"][-1][1]["reply_markup"]
+            assert markup["inline_keyboard"][-1][0]["callback_data"] == "sub:check", n
+        assert (await db.get_balance_summary(gone.id)).total_expense == 0
+
+        # Back in the channel: the same entry now goes through
+        status["value"] = "member"
+        await dp.feed_update(bot, _cb(5, gone, "sub:check"))
+        await dp.feed_update(bot, _msg(6, gone, "50 ming taksi"))
+        assert (await db.get_balance_summary(gone.id)).total_expense == 50_000
+    finally:
+        await db.close()

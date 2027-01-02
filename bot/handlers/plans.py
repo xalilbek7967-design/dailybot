@@ -12,7 +12,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from bot.config import Config
-from bot.db import DEFAULT_PLAN_CATEGORY, DailyPlan, Database
+from bot.db import DEFAULT_PLAN_CATEGORY, REPEAT_MONTHLY, DailyPlan, Database
 from bot.handlers.finance import save_and_reply_parsed_transactions
 from bot.i18n import DEFAULT_LANG, adapt_script_to_user_lang, i18n, t
 from bot.keyboards import (
@@ -52,7 +52,10 @@ def _format_plan_text(plan: DailyPlan, lang: str = DEFAULT_LANG, today: date | N
         lines.append(f"📌 {html.escape(plan.text_content)}")
     if plan.transcript:
         lines.append(t("plan_transcript_line", lang, text=html.escape(adapt_script_to_user_lang(plan.transcript, lang))))
-    if plan.repeat_daily and plan.event_time:
+    if plan.repeat_daily == REPEAT_MONTHLY and plan.event_time:
+        day = plan.plan_date[8:10].lstrip("0")
+        lines.append(t("plan_repeat_monthly_line", lang, day=day, time=html.escape(plan.event_time)))
+    elif plan.repeat_daily and plan.event_time:
         lines.append(t("plan_repeat_daily_line", lang, time=html.escape(plan.event_time)))
     elif plan.remind_at:
         remind_state = t("plan_reminder_sent" if plan.reminded else "plan_reminder_auto", lang)

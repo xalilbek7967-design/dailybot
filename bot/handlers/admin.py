@@ -24,6 +24,7 @@ from bot.config import Config
 from bot.db import Database
 from bot.excel_export import build_users_excel
 from bot.i18n import DEFAULT_LANG, normalize_lang, t
+from bot.middlewares import forget_subscription
 from bot.keyboards import (
     BTN_SUPPORT_END,
     MAIN_MENU_BUTTONS,
@@ -66,7 +67,26 @@ def _user_reply_button(lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
 # ===================== ADMIN PANEL =====================
 
 
-async def _stats_text(db: Database, config: Config) -> str:
+async def _subscription_line(bot: Bot, config: Config) -> str:
+    """Is the mandatory subscription really enforced on this server? Shown in /admin."""
+    if not config.required_channel:
+        return "🔒 Majburiy obuna: ❌ <b>o'chirilgan</b> (serverda REQUIRED_CHANNEL bo'sh yoki none)"
+    channel = html.escape(config.required_channel)
+    try:
+        me = await bot.get_chat_member(chat_id=config.required_channel, user_id=bot.id)
+        is_admin = me.status in ("administrator", "creator")
+    except Exception as exc:
+        logger.warning("Obuna kanalini tekshirib bo'lmadi: %s", exc)
+        is_admin = False
+    if not is_admin:
+        return (
+            f"🔒 Majburiy obuna: ⚠️ {channel} — bot kanalda <b>admin emas</b>, "
+            "obunani tekshira olmaydi (hamma «obuna bo'lmagan» deb to'xtatiladi)"
+        )
+    return f"🔒 Majburiy obuna: ✅ yoqilgan — {channel} (hamma uchun, adminlar ham)"
+
+
+async def _stats_text(db: Database, config: Config, bot: Bot | None = None) -> str:
     today = local_now(config.tz).date()
     s = await db.get_user_stats(today.isoformat(), (today - timedelta(days=6)).isoformat())
     registered = await db.count_registered_users()
@@ -76,6 +96,7 @@ async def _stats_text(db: Database, config: Config) -> str:
         if channel is not None
         else "📡 Userlar kanali: ❌ ulanmagan — botni kanalga admin qiling va kanalga /ulash deb yozing"
     )
+    sub_line = await _subscription_line(bot, config) if bot is not None else ""
     return (
         "🛠 <b>Admin panel</b>\n\n"
         f"👥 Jami foydalanuvchilar: <b>{s['total']}</b>\n"
@@ -86,26 +107,29 @@ async def _stats_text(db: Database, config: Config) -> str:
         f"🧾 Jami kirim-chiqim yozuvlari: <b>{s['transactions']}</b>\n"
         f"📝 Jami rejalar: <b>{s['plans']}</b>\n\n"
         f"{channel_line}"
+        + (f"\n{sub_line}" if sub_line else "")
     )
 
 
 @router.message(Command("admin"))
-async def cmd_admin(message: Message, state: FSMContext, db: Database, config: Config, lang: str) -> None:
+async def cmd_admin(
+    message: Message, state: FSMContext, bot: Bot, db: Database, config: Config, lang: str
+) -> None:
     if not config.is_admin(message.from_user.id):
         await message.answer(t("admin_only", lang))
         return
     await state.clear()
-    await message.answer(await _stats_text(db, config), reply_markup=admin_panel_keyboard())
+    await message.answer(await _stats_text(db, config, bot), reply_markup=admin_panel_keyboard())
 
 
 @router.callback_query(F.data == "adm:stats")
-async def cb_admin_stats(callback: CallbackQuery, db: Database, config: Config) -> None:
+async def cb_admin_stats(callback: CallbackQuery, bot: Bot, db: Database, config: Config) -> None:
     if not config.is_admin(callback.from_user.id):
         await callback.answer("Faqat admin uchun", show_alert=True)
         return
     if callback.message:
         try:
-            await callback.message.edit_text(await _stats_text(db, config), reply_markup=admin_panel_keyboard())
+            await callback.message.edit_text(await _stats_text(db, config, bot), reply_markup=admin_panel_keyboard())
         except TelegramBadRequest:
             pass  # "message is not modified"
     await callback.answer("Yangilandi")
@@ -280,6 +304,13 @@ async def bot_added_to_channel(event: ChatMemberUpdated, bot: Bot, db: Database,
         "Yangi foydalanuvchilar endi shu kanalga yoziladi. Eski userlar ro'yxatini /admin → "
         "«📋 Ro'yxatni kanalga yuborish» orqali yuborishingiz mumkin.",
     )
+
+
+@router.chat_member(F.chat.type == "channel")
+async def subscription_channel_member_changed(event: ChatMemberUpdated, config: Config) -> None:
+    """Someone left the mandatory channel: stop trusting the cached "subscribed" at once."""
+    if _is_subscription_channel(event.chat, config) and event.new_chat_member.status in ("left", "kicked"):
+        forget_subscription(event.new_chat_member.user.id)
 
 
 async def _channel_has_our_admin(bot: Bot, chat_id: int, config: Config) -> bool:

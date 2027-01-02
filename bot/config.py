@@ -19,6 +19,7 @@ INCOME_CATEGORIES: list[str] = [
     "🤝 Qarz oldim",
     "🔄 Qarz qaytishi",
     "🏦 Kredit oldim",
+    "📋 Menga qarzdor",
     "➕ Boshqa kirim",
 ]
 
@@ -33,9 +34,16 @@ EXPENSE_CATEGORIES: list[str] = [
     "🤝 Qarz berdim",
     "🔄 Qarzimni qaytardim",
     "🏦 Kredit to'lovi",
+    "📋 Mening qarzim",
     "🎉 Dam olish / Boshqa",
     "📌 Boshqa chiqim",
 ]
+
+
+# "Kreditim bor", "Sardorga 2 mln berishim kerak", "Jasur menga 500 ming berishi kerak":
+# a debt that already exists, not money moving today. It goes to the debts list only
+# and never changes income, expense or balance.
+NON_CASH_CATEGORIES: tuple[str, ...] = ("📋 Mening qarzim", "📋 Menga qarzdor")
 
 
 def resolve_timezone(tz_name: str) -> tzinfo:

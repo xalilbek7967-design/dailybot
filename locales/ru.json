@@ -294,5 +294,14 @@
   "xl_debts_i_owe": "Я должен вернуть",
   "xl_debt_person": "Кто",
   "xl_total": "Итого",
-  "xl_debt_history": "Все записи о долгах"
+  "xl_debt_history": "Все записи о долгах",
+  "cat:📋 Mening qarzim": "📋 Мой долг",
+  "cat:📋 Menga qarzdor": "📋 Мне должны",
+  "icon_debt_record": "📋 Долг (учёт)",
+  "debts_title_period": "🤝 <b>Долги — {period}:</b>",
+  "payment_default_note": "платёж",
+  "payment_plan_text": "💳 Время платежа: {what} — {amount}",
+  "payment_reminder_set": "⏰ Напомню <b>{date} в {time}</b>: {what} — {amount}",
+  "payment_reminder_set_monthly": "⏰ Напоминаю каждый месяц <b>{day}-го числа в {time}</b> (первый раз {date}): {what} — {amount}",
+  "plan_repeat_monthly_line": "🔁 Напоминаю каждый месяц {day}-го числа в <b>{time}</b>"
 }

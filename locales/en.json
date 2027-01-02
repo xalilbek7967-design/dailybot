@@ -294,5 +294,14 @@
   "xl_debts_i_owe": "I owe",
   "xl_debt_person": "Who",
   "xl_total": "Total",
-  "xl_debt_history": "All debt entries"
+  "xl_debt_history": "All debt entries",
+  "cat:📋 Mening qarzim": "📋 I owe",
+  "cat:📋 Menga qarzdor": "📋 Owed to me",
+  "icon_debt_record": "📋 Debt (record)",
+  "debts_title_period": "🤝 <b>Debts — {period}:</b>",
+  "payment_default_note": "payment",
+  "payment_plan_text": "💳 Payment due: {what} — {amount}",
+  "payment_reminder_set": "⏰ I will remind you on <b>{date} at {time}</b>: {what} — {amount}",
+  "payment_reminder_set_monthly": "⏰ I will remind you every month on day <b>{day} at {time}</b> (first on {date}): {what} — {amount}",
+  "plan_repeat_monthly_line": "🔁 I remind you every month on day {day} at <b>{time}</b>"
 }

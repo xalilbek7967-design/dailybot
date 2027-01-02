@@ -6,6 +6,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from bot.db import BalanceSummary, DailyPlan, Transaction, UserRecord
+from bot.debts import DebtSummary
 from bot.i18n import DEFAULT_LANG, i18n, t
 
 _HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
@@ -98,6 +99,57 @@ def _write_category_table(
     return curr
 
 
+def _write_debts_sheet(ws, debts: DebtSummary, debt_txs: list[Transaction], lang: str) -> None:
+    """Per person who owes me / whom I owe, then every lend, borrow and return entry."""
+    money_format = _money_format(lang)
+    ws["A1"] = t("xl_sheet_debts", lang)
+    ws["A1"].font = _TITLE_FONT
+    row = 3
+    for title, rows, fill in (
+        (t("xl_debts_owed_to_me", lang), debts.lent, _INCOME_FILL),
+        (t("xl_debts_i_owe", lang), debts.borrowed, _EXPENSE_FILL),
+    ):
+        ws.cell(row=row, column=1, value=title).font = _SECTION_FONT
+        row += 1
+        ws.cell(row=row, column=1, value=t("xl_debt_person", lang))
+        ws.cell(row=row, column=2, value=t("xl_amount_col", lang, cur=t("money_suffix", lang)))
+        _style_header_row(ws, row, 2)
+        row += 1
+        if not rows:
+            ws.cell(row=row, column=1, value=t("xl_no_data", lang)).border = _THIN_BORDER
+            row += 1
+        for who, amount in rows:
+            c1 = ws.cell(row=row, column=1, value=who)
+            c2 = ws.cell(row=row, column=2, value=amount)
+            c2.number_format = money_format
+            for c in (c1, c2):
+                c.fill = fill
+                c.border = _THIN_BORDER
+            row += 1
+        total = ws.cell(row=row, column=2, value=sum(a for _, a in rows))
+        total.number_format = money_format
+        total.font = Font(bold=True)
+        ws.cell(row=row, column=1, value=t("xl_total", lang)).font = Font(bold=True)
+        row += 2
+
+    ws.cell(row=row, column=1, value=t("xl_debt_history", lang)).font = _SECTION_FONT
+    row += 1
+    headers = [t("xl_datetime", lang), t("xl_category", lang), t("xl_amount", lang), t("xl_note", lang)]
+    for col, header in enumerate(headers, start=1):
+        ws.cell(row=row, column=col, value=header)
+    _style_header_row(ws, row, len(headers))
+    for tx in debt_txs:
+        row += 1
+        values = [tx.created_at, i18n.category(tx.category, lang), round(tx.amount, 2), tx.note or "-"]
+        for col, val in enumerate(values, start=1):
+            cell = ws.cell(row=row, column=col, value=val)
+            cell.border = _THIN_BORDER
+            cell.fill = _INCOME_FILL if tx.tx_type == "income" else _EXPENSE_FILL
+            if col == 3:
+                cell.number_format = money_format
+    _auto_fit_columns(ws, min_width=14, max_width=44)
+
+
 def build_finance_excel(
     user_label: str,
     period_label: str,
@@ -105,8 +157,10 @@ def build_finance_excel(
     transactions: list[Transaction],
     plans: list[DailyPlan],
     lang: str = DEFAULT_LANG,
+    debts: DebtSummary | None = None,
+    debt_transactions: list[Transaction] | None = None,
 ) -> BytesIO:
-    """Create a multi-sheet formatted Excel workbook with finance and daily plan data."""
+    """Create a multi-sheet formatted Excel workbook with finance, debts and daily plan data."""
     money_format = _money_format(lang)
     wb = Workbook()
 
@@ -127,6 +181,12 @@ def build_finance_excel(
         (t("xl_total_expense", lang), summary.total_expense, _EXPENSE_FILL),
         (t("xl_balance", lang), summary.balance, _TOTAL_FILL),
     ]
+    if debts is not None:
+        # Dashboard: how much others must return to me, and how much I must return
+        kpi_rows += [
+            (t("xl_debts_owed_to_me", lang), debts.total_lent, _INCOME_FILL),
+            (t("xl_debts_i_owe", lang), debts.total_borrowed, _EXPENSE_FILL),
+        ]
     for offset, (label, val, fill) in enumerate(kpi_rows, start=6):
         c_lbl = ws_sum.cell(row=offset, column=1, value=label)
         c_val = ws_sum.cell(row=offset, column=2, value=round(val, 2))
@@ -139,7 +199,7 @@ def build_finance_excel(
         c_val.border = _THIN_BORDER
 
     next_row = _write_category_table(
-        ws_sum, 10, t("xl_expense_by_cat", lang), summary.expense_by_category, summary.total_expense, lang
+        ws_sum, 7 + len(kpi_rows), t("xl_expense_by_cat", lang), summary.expense_by_category, summary.total_expense, lang
     )
     _write_category_table(
         ws_sum, next_row + 1, t("xl_income_by_cat", lang), summary.income_by_category, summary.total_income, lang
@@ -200,7 +260,10 @@ def build_finance_excel(
     ws_tx.auto_filter.ref = f"A1:F{max(1, len(sorted_tx) + 1)}"
     _auto_fit_columns(ws_tx, min_width=12, max_width=44)
 
-    # Sheet 3: Daily Plans
+    if debts is not None:
+        _write_debts_sheet(wb.create_sheet(t("xl_sheet_debts", lang)), debts, debt_transactions or [], lang)
+
+    # Sheet: Daily Plans
     ws_plans = wb.create_sheet(t("xl_sheet_plans", lang))
     plan_headers = [
         "#",

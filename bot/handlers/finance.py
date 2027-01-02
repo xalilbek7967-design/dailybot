@@ -16,6 +16,7 @@ from aiogram.types import (
 
 from bot.config import Config, EXPENSE_CATEGORIES, INCOME_CATEGORIES
 from bot.db import BalanceSummary, Database, Transaction, summarize_transactions
+from bot.debts import summarize_debts
 from bot.excel_export import build_finance_excel
 from bot.i18n import DEFAULT_LANG, adapt_script_to_user_lang, i18n, t, to_old_latin
 from bot.keyboards import (
@@ -35,8 +36,8 @@ from bot.keyboards import (
 )
 from bot.nlp import (
     DEBT_ALL_CATEGORIES,
+    DEBT_CATEGORIES,
     DEBT_PLAN_CATEGORY,
-    debt_person,
     ParsedTransactionItem,
     classify_category,
     parse_natural_plan,
@@ -214,8 +215,12 @@ async def save_and_reply_parsed_transactions(
     items: list[ParsedTransactionItem],
     heard_text: str | None = None,
     lang: str = DEFAULT_LANG,
+    heard_key: str = "heard",
 ) -> None:
-    """Save one or more parsed transactions and send a clean categorized confirmation."""
+    """Save one or more parsed transactions and send a clean categorized confirmation.
+
+    `heard_key` labels the recognised text: what was heard in a voice, or read from a photo.
+    """
     now = local_now(config.tz)
     created_at = now.strftime("%Y-%m-%d %H:%M:%S")
     user_id = message.from_user.id
@@ -244,7 +249,7 @@ async def save_and_reply_parsed_transactions(
             + f"{_type_icon(item.tx_type, lang)}: <b>{format_money(item.amount, lang)}</b> | "
             f"{html.escape(i18n.category(item.category, lang))}{note_part}"
         )
-        if item.category in ("🤝 Qarz berdim", "🤝 Qarz oldim"):
+        if item.category in DEBT_CATEGORIES:
             if item.due_at and item.due_at > now_minute:
                 await _add_debt_reminder(db, user_id, item, created_at, lang)
                 key = "debt_reminder_set_lent" if item.category == "🤝 Qarz berdim" else "debt_reminder_set_borrowed"
@@ -262,7 +267,7 @@ async def save_and_reply_parsed_transactions(
 
     parts: list[str] = []
     if heard_text:
-        parts.append(t("heard", lang, text=html.escape(adapt_script_to_user_lang(heard_text, lang))))
+        parts.append(t(heard_key, lang, text=html.escape(adapt_script_to_user_lang(heard_text, lang))))
     parts.append(t("saved_title", lang))
     parts.extend(saved_lines)
     if numbered:
@@ -524,21 +529,9 @@ async def _build_balance_report(
 
 async def _debts_block(db: Database, user_id: int, lang: str) -> str:
     """Who still owes me and whom I still owe, per person, over all time (returns subtracted)."""
-    lent: dict[str, float] = {}
-    borrowed: dict[str, float] = {}
-    for tx in await db.get_debt_transactions(user_id, DEBT_ALL_CATEGORIES):
-        who = debt_person(tx.note)
-        if tx.category == "🤝 Qarz berdim":
-            lent[who] = lent.get(who, 0.0) + tx.amount
-        elif tx.category == "🔄 Qarz qaytishi":
-            lent[who] = lent.get(who, 0.0) - tx.amount
-        elif tx.category == "🤝 Qarz oldim":
-            borrowed[who] = borrowed.get(who, 0.0) + tx.amount
-        else:  # "🔄 Qarzimni qaytardim"
-            borrowed[who] = borrowed.get(who, 0.0) - tx.amount
+    debts = summarize_debts(await db.get_debt_transactions(user_id, DEBT_ALL_CATEGORIES))
 
-    def section(title_key: str, people: dict[str, float]) -> list[str]:
-        rows = sorted(((w, a) for w, a in people.items() if a > 0.5), key=lambda r: -r[1])
+    def section(title_key: str, rows: list[tuple[str, float]]) -> list[str]:
         if not rows:
             return []
         total = sum(a for _, a in rows)
@@ -546,7 +539,7 @@ async def _debts_block(db: Database, user_id: int, lang: str) -> str:
         out += [f"• {html.escape(w)}: <b>{format_money(a, lang)}</b>" for w, a in rows[:15]]
         return out
 
-    lines = section("debts_lent_title", lent) + section("debts_borrowed_title", borrowed)
+    lines = section("debts_lent_title", debts.lent) + section("debts_borrowed_title", debts.borrowed)
     if not lines:
         return ""
     return "\n".join([t("debts_title", lang)] + lines)
@@ -818,9 +811,11 @@ async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, con
         delay_s=0.35,
         action="upload_document",
     ):
-        transactions, plans = await asyncio.gather(
+        transactions, plans, debt_txs = await asyncio.gather(
             db.get_transactions(user_id, start_iso, end_iso),
             db.get_plans(user_id, start_date=start_iso, end_date=end_iso),
+            # Debts are all-time: who owes whom does not depend on the chosen period
+            db.get_debt_transactions(user_id, DEBT_ALL_CATEGORIES),
         )
         summary = summarize_transactions(transactions)
 
@@ -833,6 +828,8 @@ async def send_excel_report(callback: CallbackQuery, bot: Bot, db: Database, con
             transactions,
             plans,
             lang,
+            summarize_debts(debt_txs),
+            debt_txs,
         )
 
     filename = f"moliya_hisobot_{period_key}_{now.strftime('%Y%m%d_%H%M')}.xlsx"

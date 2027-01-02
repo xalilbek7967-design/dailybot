@@ -295,6 +295,15 @@ def plan_saved_keyboard(plan_id: int, lang: str = DEFAULT_LANG) -> InlineKeyboar
     )
 
 
+def plans_batch_keyboard(first_id: int, last_id: int, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+    """Under several plans saved at once (from a photo): one "Cancel" for all of them."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data=f"pundo:{first_id}:{last_id}")]
+        ]
+    )
+
+
 def plan_item_keyboard(plan: DailyPlan, lang: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
     """A plan in the list: mark it done, or cancel it."""
     done_text = t("btn_plan_undone", lang) if plan.is_done else t("btn_plan_done", lang)

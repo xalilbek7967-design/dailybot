@@ -286,6 +286,7 @@ _NOISE_WORDS = {
     "kerak", "muddat", "muddati", "ertaga", "indin", "keyin", "so'ng", "song",
     "kuni", "kun", "da", "ga", "qaytaraman", "beraman", "dolg", "vernet", "vernyot", "otdast",
     "qarzim", "qarzimni", "qarzini", "qarzni", "qaytardi", "qaytardim", "berdi",
+    "qaytarishim", "qaytarish", "qaytarishi", "oldi",
     # Russian (transliterated)
     "dohod", "rashod", "prihod", "dengi", "sum", "kupil", "kupila",
     "potratil", "potratila", "oplatil", "oplatila", "zaplatil", "zaplatila",
@@ -305,7 +306,7 @@ class ParsedTransactionItem:
     due_at: str | None = None
 
 
-DEBT_CATEGORIES = ("🤝 Qarz berdim", "🤝 Qarz oldim")
+DEBT_CATEGORIES = ("🤝 Qarz berdim", "🤝 Qarz oldim", "🏦 Kredit oldim")
 def debt_person(note: str) -> str:
     """'Sardorga' / 'Sardordan' / 'akamdan' -> 'Sardor' / 'Sardor' / 'Akam': one name per person."""
     words = (note or "").split()
@@ -317,7 +318,12 @@ def debt_person(note: str) -> str:
 
 
 # Every category that moves a debt, for the "who owes whom" list in the balance report
-DEBT_ALL_CATEGORIES = DEBT_CATEGORIES + ("🔄 Qarz qaytishi", "🔄 Qarzimni qaytardim")
+DEBT_ALL_CATEGORIES = DEBT_CATEGORIES + ("🔄 Qarz qaytishi", "🔄 Qarzimni qaytardim", "🏦 Kredit to'lovi")
+
+_CREDIT_RE = re.compile(r"kredit|credit|ipotek|mikroqarz|mikrozaym")
+# "... berdim, 20 kundan keyin qaytaradi": lending even without the word "qarz"
+_WILL_RETURN_RE = re.compile(r"qaytar(?:adi|ishi|ib beradi|ish kerak|ishadi)|vern[eyo]t|vernut|pay\s*back|return")
+_I_WILL_RETURN_RE = re.compile(r"qaytarishim|qaytaraman|qaytarib beraman|qaytarish kerak|vernu\b|verne[mt]|pay\s*back")
 
 
 def normalize_uzbek_spoken_numbers(text: str) -> str:
@@ -434,6 +440,13 @@ def _parse_numeric_token(num_part: str, unit: str | None) -> float | None:
 def classify_category(tx_type: str, text: str) -> str:
     """Infer the best matching category from Uzbek (Latin/Cyrillic) or Russian text."""
     low = cyrillic_to_latin(text).lower()
+    if _CREDIT_RE.search(low):  # a bank loan is kept apart from debts between people
+        return "🏦 Kredit oldim" if tx_type == "income" else "🏦 Kredit to'lovi"
+    if "qarz" not in low and "dolg" not in low:
+        if tx_type == "expense" and _WILL_RETURN_RE.search(low) and "qaytardim" not in low:
+            return "🤝 Qarz berdim"
+        if tx_type == "income" and _I_WILL_RETURN_RE.search(low):
+            return "🤝 Qarz oldim"
     if "qarz" in low or "dolg" in low:
         if tx_type == "income":
             if any(w in low for w in _DEBT_RETURN_WORDS) and "qaytardim" not in low:
@@ -498,7 +511,8 @@ def _infer_tx_type(clause: str, fallback_type: str | None = None) -> str | None:
     #    - shopping/expense items ('bozordan go'sht oldim', 'non oldim') -> expense
     #    - otherwise ('3mln oldim', 'pul oldim') -> income
     if re.search(r"\boldi[mn]\b", low):
-        if has_person_from:
+        # "qarz oldim" / "kredit oldim": borrowed money comes in
+        if has_person_from or _CREDIT_RE.search(low) or "qarz" in low or "dolg" in low:
             return "income"
         expense_cat = classify_category("expense", low)
         if expense_cat not in ("🎉 Dam olish / Boshqa", "📌 Boshqa chiqim"):
@@ -804,7 +818,7 @@ def _split_multi_amount_clause(clause: str) -> list[str]:
 def _type_from_words(text: str) -> str | None:
     """'benzin 200 ming' -> expense, 'oylik 5 mln' -> income, when no verb says it."""
     low = cyrillic_to_latin(text).lower()
-    if "qarz" in low or "dolg" in low:
+    if "qarz" in low or "dolg" in low or _CREDIT_RE.search(low):
         return None
     inc = classify_category("income", low) != "➕ Boshqa kirim"
     exp = classify_category("expense", low) not in ("📌 Boshqa chiqim", "🎉 Dam olish / Boshqa")
@@ -879,10 +893,18 @@ def parse_natural_transactions(
         match = _pick_amount(clause, list(_NUMERIC_AMOUNT_RE.finditer(clause)))
         if match is None:
             # "..., 15-yanvarda qaytaradi": the return day said apart from the debt itself
-            if now is not None and items and items[-1].category in DEBT_CATEGORIES and not items[-1].due_at:
-                due = parse_due_datetime(_restore_dates(clause, phrases), now)
-                if due:
-                    items[-1] = replace(items[-1], due_at=due.strftime("%Y-%m-%d %H:%M"))
+            if now is not None and items and not items[-1].due_at:
+                rest = _restore_dates(clause, phrases)
+                due = parse_due_datetime(rest, now)
+                prev = items[-1]
+                category = prev.category
+                if category not in DEBT_CATEGORIES:
+                    # "50 mln berdim, 20 kundan keyin qaytarish kerak": that money was a loan
+                    low_rest = cyrillic_to_latin(rest).lower()
+                    if due and re.search(r"qaytar|vern|return|pay\s*back", low_rest) and "qaytardim" not in low_rest:
+                        category = "🤝 Qarz berdim" if prev.tx_type == "expense" else "🤝 Qarz oldim"
+                if due and category in DEBT_CATEGORIES:
+                    items[-1] = replace(prev, category=category, due_at=due.strftime("%Y-%m-%d %H:%M"))
             continue
         amount = _parse_numeric_token(match.group(1), match.group(2))
         if amount is None:
@@ -910,8 +932,9 @@ def parse_natural_transactions(
         note = _clean_note(clause, match.span())
         if new_alphabet:  # keep the user's own spelling: "çoy", not "choy"
             note = to_new_latin(note)
-        # The note has "qarz" removed as noise, so debts are read from the whole clause
-        category = classify_category(tx_type, words if re.search(r"qarz|dolg", words.lower()) else (note or words))
+        # The note has "qarz" / "qaytaradi" removed as noise, so debts are read from the whole clause
+        debtish = re.search(r"qarz|dolg|kredit|credit|ipotek|qaytar|vern", cyrillic_to_latin(words).lower())
+        category = classify_category(tx_type, words if debtish else (note or words))
         due_at = None
         if now is not None and category in DEBT_CATEGORIES:
             rest = _restore_dates(clause[: match.start()] + " " + clause[match.end():], phrases)

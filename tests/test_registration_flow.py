@@ -135,3 +135,39 @@ async def test_registration_undo_debt_reminder_and_users_excel(tmp_path: Path) -
         assert len([c for c in bot.calls if c[0] == "send_document"]) == 1
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_subscription_is_the_first_step_even_for_members(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    config = Config(bot_token="1:T", db_path=tmp_path / "s.db", timezone_name="Asia/Tashkent",
+                    tz=resolve_timezone("Asia/Tashkent"), openai_api_key=None,
+                    admin_ids=frozenset({ADMIN.id}), require_registration=True,
+                    required_channel="@aqrablochin")
+    db = Database(config.db_path)
+    await db.init()
+    dp = Dispatcher()
+    dp["db"], dp["config"] = db, config
+    dp.include_router(setup_routers())
+    bot = _fake_bot()
+    member = User(id=901, is_bot=False, first_name="Aziz")
+    status = {"value": "left"}
+    bot.get_chat_member = AsyncMock(side_effect=lambda **_: SimpleNamespace(status=status["value"]))
+    try:
+        # Not in the channel: nothing works before subscribing
+        await dp.feed_update(bot, _msg(1, member, "/start"))
+        assert "obuna" in _answers(bot)[-1]["text"].lower()
+        await dp.feed_update(bot, _msg(2, member, "50 ming taksi"))
+        assert (await db.get_balance_summary(member.id)).total_expense == 0
+
+        # Already a member: the first /start still shows the subscription step
+        status["value"] = "member"
+        await dp.feed_update(bot, _msg(3, member, "/start"))
+        assert _answers(bot)[-1]["reply_markup"]["inline_keyboard"][-1][0]["callback_data"] == "sub:check"
+        await dp.feed_update(bot, _cb(4, member, "sub:check"))
+        assert "Choose a language" in _answers(bot)[-1]["text"]
+        await dp.feed_update(bot, _cb(5, member, "lang:uz_latn"))
+        assert "Ism va familiyangizni" in _answers(bot)[-1]["text"]
+    finally:
+        await db.close()

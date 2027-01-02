@@ -697,6 +697,13 @@ class Database:
             (user_id, first_id, last_id, created_at),
         )
 
+    async def delete_plan_batch(self, user_id: int, first_id: int, last_id: int, created_at: str) -> int:
+        """Undo the plans saved together from one photo."""
+        return await self._b.execute(
+            "DELETE FROM daily_plans WHERE user_id = ? AND id >= ? AND id <= ? AND created_at = ?",
+            (user_id, first_id, last_id, created_at),
+        )
+
     async def delete_plans_created_at(self, user_id: int, created_at: str, category: str) -> int:
         """Remove the debt reminders that were created together with an undone message."""
         return await self._b.execute(

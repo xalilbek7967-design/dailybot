@@ -23,12 +23,14 @@ from bot.keyboards import (
     main_menu_keyboard,
     plan_item_keyboard,
     plan_saved_keyboard,
+    plans_batch_keyboard,
     plans_filter_keyboard,
 )
-from bot.nlp import parse_natural_plan
-from bot.states import PlanForm, ReminderEditForm
+from bot.nlp import parse_natural_plan, parse_natural_transactions
+from bot.states import FinanceForm, PlanForm, ReminderEditForm
 from bot.transcription import transcribe_telegram_audio
 from bot.utils import delayed_loading_message, format_date_display, local_now, parse_reminder_time
+from bot.vision import analyze_telegram_image
 from bot.voice import analyze_telegram_voice
 
 logger = logging.getLogger(__name__)
@@ -383,6 +385,97 @@ async def smart_voice_or_audio_handler(
         t("voice_plan_saved", lang) + _format_plan_text(plan, lang, today=now.date()),
         reply_markup=plan_saved_keyboard(plan.id, lang),
     )
+
+
+_IMAGE = F.photo | (F.document & F.document.mime_type.startswith("image/"))
+
+
+@router.message(StateFilter(None, FinanceForm.waiting_smart_entry), _IMAGE)
+async def photo_handler(
+    message: Message,
+    state: FSMContext,
+    bot: Bot,
+    db: Database,
+    config: Config,
+    lang: str,
+) -> None:
+    """A receipt, a written list of expenses/income, a bank SMS or a to-do list as a picture."""
+    now = local_now(config.tz)
+    await state.clear()
+    caption = (message.caption or "").strip()[:500]
+    if message.photo:
+        file_id, mime = message.photo[-1].file_id, "image/jpeg"
+    else:
+        file_id, mime = message.document.file_id, message.document.mime_type or "image/jpeg"
+
+    if not config.gemini_api_key:
+        # Without Gemini the picture cannot be read; a caption like "non 5000" still works
+        items = parse_natural_transactions(caption, now=now) if caption else []
+        if items:
+            await save_and_reply_parsed_transactions(message, db, config, items, lang=lang)
+        else:
+            await message.answer(t("image_needs_gemini", lang))
+        return
+
+    async with delayed_loading_message(bot, message.chat.id, text=t("loading_image", lang), delay_s=0.35, action="typing"):
+        result = await analyze_telegram_image(bot, file_id, config, now, mime, caption)
+    if result is None:
+        await message.answer(t("image_not_understood", lang))
+        return
+    if not result.items and not result.plans:
+        await message.answer(t("image_nothing_found", lang))
+        return
+
+    if result.items:
+        await save_and_reply_parsed_transactions(
+            message, db, config, result.items, heard_text=result.transcript, lang=lang, heard_key="image_read"
+        )
+    if result.plans:
+        created_at = now.strftime("%Y-%m-%d %H:%M:%S")
+        saved = [
+            await db.add_plan_returning(
+                user_id=message.from_user.id,
+                plan_date=parsed.plan_date,
+                kind="text",
+                created_at=created_at,
+                category=parsed.category,
+                text_content=text,
+                event_time=parsed.event_time,
+                remind_at=parsed.remind_at,
+                repeat_daily=parsed.repeat_daily,
+            )
+            for text, parsed in result.plans
+        ]
+        body = "\n\n".join(_format_plan_text(p, lang, today=now.date()) for p in saved)
+        if len(body) > 3600:
+            body = body[:3600].rsplit("\n", 1)[0] + "\n…"
+        markup = (
+            plan_saved_keyboard(saved[0].id, lang)
+            if len(saved) == 1
+            else plans_batch_keyboard(saved[0].id, saved[-1].id, lang)
+        )
+        await message.answer(t("image_plans_saved", lang, count=len(saved)) + "\n\n" + body, reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("pundo:"))
+async def cb_undo_plan_batch(callback: CallbackQuery, db: Database, lang: str) -> None:
+    try:
+        _, first_raw, last_raw = callback.data.split(":", 2)
+        first_id, last_id = int(first_raw), int(last_raw)
+    except ValueError:
+        await callback.answer()
+        return
+    first = await db.get_plan(callback.from_user.id, first_id)
+    if first is None:
+        await callback.answer(t("plan_already_deleted", lang), show_alert=True)
+        return
+    count = await db.delete_plan_batch(callback.from_user.id, first_id, last_id, first.created_at)
+    await callback.answer(t("tx_undone_toast", lang))
+    if callback.message:
+        try:
+            await callback.message.edit_text(t("plans_undone", lang, count=count))
+        except TelegramBadRequest:
+            await callback.message.answer(t("plans_undone", lang, count=count))
 
 
 @router.callback_query(F.data.startswith("ptoggle:"))

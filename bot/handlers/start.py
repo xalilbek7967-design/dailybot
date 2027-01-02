@@ -19,6 +19,7 @@ from bot.keyboards import (
     main_menu_keyboard,
     phone_request_keyboard,
     reset_options_keyboard,
+    sub_required_keyboard,
 )
 from bot.middlewares import check_user_subscribed
 from bot.states import RegistrationForm
@@ -26,6 +27,10 @@ from bot.user_log import announce_registration
 from bot.utils import local_now, normalize_person_name, normalize_phone
 
 router = Router()
+
+# New users who pressed "Check subscription" and were subscribed (kept for this run only:
+# the step matters during the first minutes of onboarding)
+_sub_confirmed: set[int] = set()
 
 
 def _welcome_text(user: User | None, lang: str) -> str:
@@ -41,8 +46,21 @@ async def continue_onboarding(
     config: Config,
     lang: str,
 ) -> None:
-    """Language -> name + phone -> main menu; a step already done is skipped."""
-    if await db.get_user_lang(user.id) is None:
+    """Channel subscription -> language -> name + phone -> main menu; a step already done is skipped.
+
+    The subscription screen is the first thing every new user sees, even one who is
+    already in the channel: they confirm it with the "Check" button.
+    """
+    no_lang = await db.get_user_lang(user.id) is None
+    if config.required_channel and not config.is_admin(user.id) and user.id not in _sub_confirmed:
+        unregistered = config.require_registration and not await db.is_user_registered(user.id)
+        if no_lang or unregistered:
+            await message.answer(
+                t("sub_required_prompt", lang),
+                reply_markup=sub_required_keyboard(config.required_channel_url, lang),
+            )
+            return
+    if no_lang:
         await message.answer(t("choose_lang"), reply_markup=language_keyboard())
         return
     if (
@@ -93,8 +111,9 @@ async def cb_check_subscription(
     if not config.required_channel:
         await callback.answer()
         return
-    is_sub = await check_user_subscribed(bot, callback.from_user.id, config.required_channel)
+    is_sub = await check_user_subscribed(bot, callback.from_user.id, config.required_channel, use_cache=False)
     if is_sub:
+        _sub_confirmed.add(callback.from_user.id)
         await state.clear()
         await callback.answer(t("sub_success_toast", lang))
         if callback.message:

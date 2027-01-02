@@ -105,15 +105,31 @@ class LanguageMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
-async def check_user_subscribed(bot: Any, user_id: int, channel: str) -> bool:
+# user_id -> monotonic time until which "subscribed" is trusted without asking Telegram again.
+# Every update used to wait for getChatMember; a confirmed subscriber is now re-checked every 10 min.
+_SUB_CACHE_S = 600.0
+_sub_cache: dict[int, float] = {}
+
+
+async def check_user_subscribed(bot: Any, user_id: int, channel: str, use_cache: bool = True) -> bool:
     if not channel:
+        return True
+    now = time.monotonic()
+    if use_cache and _sub_cache.get(user_id, 0.0) > now:
         return True
     try:
         member = await bot.get_chat_member(chat_id=channel, user_id=user_id)
-        return member.status in ("creator", "administrator", "member", "restricted")
+        subscribed = member.status in ("creator", "administrator", "member", "restricted")
     except Exception as exc:
         logger.warning("Kanal obunasi tekshirishda xatolik (%s, user %s): %s", channel, user_id, exc)
         return False
+    if subscribed:
+        if len(_sub_cache) > 50_000:
+            _sub_cache.clear()
+        _sub_cache[user_id] = now + _SUB_CACHE_S
+    else:
+        _sub_cache.pop(user_id, None)
+    return subscribed
 
 
 class SubscriptionMiddleware(BaseMiddleware):

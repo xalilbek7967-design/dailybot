@@ -106,3 +106,50 @@ async def test_debts_list_daily_plan_and_evening_report(tmp_path: Path) -> None:
         assert sent["chat_id"] == uid and "Kunlik hisobot" in sent["text"] and "taksi" in sent["text"]
     finally:
         await db.close()
+
+
+def test_credit_and_loans_with_return_days() -> None:
+    items = parse_natural_transactions(
+        "50 million so'm kredit oldim, 100 million so'm oylik oldim, "
+        "50 million so'm qarz oldim, 20 kundan keyin qaytarishim kerak",
+        now=NOW,
+    )
+    assert [(i.tx_type, int(i.amount), i.category, i.due_at) for i in items] == [
+        ("income", 50_000_000, "🏦 Kredit oldim", None),
+        ("income", 100_000_000, "💼 Oylik maosh", None),
+        ("income", 50_000_000, "🤝 Qarz oldim", "2027-01-22 10:00"),
+    ]
+    # Money given "to be returned" is a loan even without the word "qarz"
+    for text in ("50 million so'm berdim, 20 kundan keyin qaytarish kerak",
+                 "Sardorga 50 mln berdim 20 kundan keyin qaytaradi"):
+        (item,) = parse_natural_transactions(text, now=NOW)
+        assert (item.tx_type, item.category, item.due_at) == ("expense", "🤝 Qarz berdim", "2027-01-22 10:00")
+    assert _short("kreditga 3 mln to'ladim") == [("expense", 3_000_000, "🏦 Kredit to'lovi")]
+    assert _short("taksiga 20 ming berdim") == [("expense", 20_000, "🚕 Transport / Yo'lkira")]
+
+
+def test_excel_has_debts_on_dashboard_and_own_sheet() -> None:
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from bot.db import Transaction, summarize_transactions
+    from bot.debts import summarize_debts
+    from bot.excel_export import build_finance_excel
+
+    txs = [
+        Transaction(1, 42, "expense", 500_000, "🤝 Qarz berdim", "Sardorga", "2027-01-02 10:00:00"),
+        Transaction(2, 42, "income", 200_000, "🔄 Qarz qaytishi", "Sardordan", "2027-01-02 11:00:00"),
+        Transaction(3, 42, "income", 50_000_000, "🏦 Kredit oldim", "kredit", "2027-01-02 12:00:00"),
+        Transaction(4, 42, "expense", 3_000_000, "🏦 Kredit to'lovi", "kreditga", "2027-01-02 13:00:00"),
+    ]
+    debts = summarize_debts(txs)
+    assert debts.lent == [("Sardor", 300_000)] and debts.borrowed == [("Kredit", 47_000_000)]
+    wb = load_workbook(BytesIO(build_finance_excel(
+        "Jasur", "Bugun", summarize_transactions(txs), txs, [], "uz_latn", debts, txs).getvalue()))
+    assert "Qarzlar" in wb.sheetnames
+    dashboard = {r[0]: r[1] for r in wb.worksheets[0].iter_rows(min_row=6, max_row=10, values_only=True)}
+    assert dashboard["Menga qaytarilişi kerak"] == 300_000
+    assert dashboard["Men qaytarişim kerak"] == 47_000_000
+    cells = [c for row in wb["Qarzlar"].iter_rows(values_only=True) for c in row if c is not None]
+    assert "Sardor" in cells and 300_000 in cells and "Kredit" in cells

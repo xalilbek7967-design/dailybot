@@ -18,6 +18,7 @@ INCOME_CATEGORIES: list[str] = [
     "🎁 Bonus / Sovg'a",
     "🤝 Qarz oldim",
     "🔄 Qarz qaytishi",
+    "🏦 Kredit oldim",
     "➕ Boshqa kirim",
 ]
 
@@ -31,6 +32,7 @@ EXPENSE_CATEGORIES: list[str] = [
     "🎓 Ta'lim / Kurslar",
     "🤝 Qarz berdim",
     "🔄 Qarzimni qaytardim",
+    "🏦 Kredit to'lovi",
     "🎉 Dam olish / Boshqa",
     "📌 Boshqa chiqim",
 ]
